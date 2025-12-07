@@ -144,7 +144,8 @@ void draw_card(lgfx::LGFX_Sprite &canvas, int x, int y, int w, int h, const char
     canvas.setCursor(x + 8, y + 8);
     canvas.print(title);
 
-    canvas.setFont(&fonts::FreeSansBold18pt7b);
+    // Use a slightly smaller font to ensure value fits inside the card
+    canvas.setFont(&fonts::FreeSansBold12pt7b);
     canvas.setTextColor(text_color, COLOR_CARD);
     canvas.setTextDatum(lgfx::textdatum_t::bottom_left);
     canvas.setCursor(x + 8, y + h - 8);
