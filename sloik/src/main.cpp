@@ -130,7 +130,7 @@ lgfx::LGFX_Sprite canvas(&lcd);
 static const uint16_t COLOR_BG    = 0xFFFF; // fizycznie czarne tło (inverted panel)
 static const uint16_t COLOR_CARD  = 0x3186; // muted slate
 static const uint16_t COLOR_ACCENT= TFT_CYAN;
-static const uint16_t COLOR_TEXT  = TFT_WHITE;
+static const uint16_t COLOR_TEXT  = 0x8410; // szary tekst
 static const uint16_t COLOR_MUTED = 0x8410; // fizycznie szary tekst przy odwróconych kolorach
 
 // --- Draw card function ---
