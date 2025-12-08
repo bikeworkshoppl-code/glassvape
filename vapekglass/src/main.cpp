@@ -332,7 +332,8 @@ constexpr uint32_t FADEOUT_TIME_MS         = 2000;
 constexpr uint32_t LOWV_CUT_HOLD_MS        = 80;
 
 // SOC po odpoczynku ogniwa – opóźnienie (cooldown)
-constexpr uint32_t SOC_REST_RECALC_DELAY_MS   = 14000; // 14 s
+constexpr uint32_t SOC_REST_RECALC_DELAY_MS   = 14000; // 14 s – pełne „uspokojenie” ogniwa po grzaniu
+constexpr uint32_t SOC_RECOVERY_MS            = 15000; // okno „recovery” po obciążeniu (ignorujemy fałszywe wzrosty SOC)
 constexpr uint32_t SLEEP_TIMEOUT_MS           = 10000; // brak ruchu -> deep sleep
 constexpr int      WOM_THRESHOLD_MG           = 100;   // próg WoM (mg)
 
@@ -378,8 +379,10 @@ float SOC_fast = 100.0f;  // z napięcia spoczynkowego
 bool  gSoakDoneForPixel = false; // true po zakończeniu soak i wejściu w sesję
 uint32_t gSoakStartMs   = 0;     // kiedy weszliśmy w soak
 // Dodatkowe zmienne do filtra smart-SOC
-static float gBiosSoc = -1.0f;         // zapamiętany stabilny SOC
-static uint32_t gLastGoodMeasMs = 0;   // ostatni moment zaufanego odczytu
+static float    gBiosSoc        = -1.0f; // przefiltrowany, „ładny” SOC do UI
+static uint32_t gLastLoadMs     = 0;     // ostatni moment pod dużym obciążeniem
+static bool     gWasCharging    = false; // detekcja plug/unplug ładowarki
+float gBattInternalRes          = 0.035f; // [Ohm] szacowana rezystancja DC (bateria+ścieżki)
 
 // Twardy limit temperatury z termopary (odcięcie grzania)
 constexpr float TEMP_HARD_CUTOFF_C = 400.0f;
@@ -1286,12 +1289,27 @@ void updateBatteryMeasurements() {
   rawV   = V_cell;
   rawSoc = SOC_MAX;
 
-  // Detekcja obciążenia: grzanie lub większy prąd
+  // ------------------------------------------------------------------
+  // 1) Detekcja stanu: ładowanie / obciążenie / recovery / spoczynek
+  // ------------------------------------------------------------------
+
+  bool isCharging = isChargerPresent();
+
+  // Obciążenie: aktywne grzanie lub duży prąd
   bool heavyLoad = heaterOn || gLastSessionOutputs.heaterEnable;
-  float estA = estimateBatteryCurrent();
-  if (isfinite(estA) && fabsf(estA) > 0.5f) {
-    heavyLoad = true;
+
+  bool isUnderLoad = heavyLoad;
+
+  // Zapamiętaj ostatni moment dużego obciążenia
+  if (isUnderLoad) {
+    gLastLoadMs = gNow;
   }
+
+  // Okno „recovery” – po puszczeniu przycisku napięcie wraca,
+  // MAX17043 potrafi wtedy „oszukiwać” w górę.
+  bool isRecovering = (!isUnderLoad &&
+                       gLastLoadMs != 0 &&
+                       (gNow - gLastLoadMs) < SOC_RECOVERY_MS);
 
   // Filtracja napięcia
   static float filteredV = 0.0f;
@@ -1300,34 +1318,81 @@ void updateBatteryMeasurements() {
 
   static float vRestEst = 0.0f;
   if (vRestEst == 0.0f) vRestEst = rawV;
-  if (!heavyLoad) {
+  // V_rest aktualizujemy tylko, gdy ogniwo jest naprawdę „w spoczynku”
+  if (!isUnderLoad && !isRecovering) {
     vRestEst += (rawV - vRestEst) * 0.05f; // powolny drift w spoczynku
   }
-
-  // Zapamiętaj ostatni moment dużego obciążenia
-  if (heavyLoad) {
-    gLastGoodMeasMs = gNow;
-  }
-
-  // Czy odczyt jest wiarygodny?
-  bool readingTrustworthy = !heavyLoad && (gNow - gLastGoodMeasMs >= 3000UL);
 
   // Inicjalizacja SOC filtra
   if (gBiosSoc < 0.0f) {
     gBiosSoc = rawSoc;
     SOC_slow = rawSoc;
+    gWasCharging = isCharging;
   }
 
-  if (readingTrustworthy && isfinite(rawSoc)) {
-    float diff = rawSoc - gBiosSoc;
-    if (isChargerPresent()) {
-      gBiosSoc += diff * 0.1f; // szybciej akceptuj wzrosty przy ładowaniu
-    } else if (diff < 0.0f) {
-      gBiosSoc += diff * 0.05f; // spadki w dół
-    } else if (diff > 0.0f && diff < 2.0f) {
-      gBiosSoc += diff * 0.01f; // powolne odbicie po obciążeniu
+  // Detekcja zmiany stanu ładowania (plug/unplug)
+  if (isCharging != gWasCharging) {
+    // Przy podłączeniu ładowarki pozwólmy wynikowi szybciej „doskoczyć” w górę,
+    // żeby UI szybko zareagowało na skok napięcia/SoC z MAX-a.
+    if (isCharging && isfinite(rawSoc) && rawSoc > gBiosSoc) {
+      gBiosSoc += (rawSoc - gBiosSoc) * 0.5f; // jednorazowy skok o 50% różnicy
     }
-  } // else: zamroź SOC na ostatniej dobrej wartości
+    gWasCharging = isCharging;
+  }
+
+  // ------------------------------------------------------------------
+  // 2) Główna logika filtrowania SOC (smartphone-grade UX)
+  // ------------------------------------------------------------------
+
+  float targetSoc = isfinite(rawSoc) ? rawSoc : gBiosSoc;
+  float alpha     = 0.0f; // 0.0 = beton, 1.0 = natychmiast
+
+  if (isCharging) {
+    // Ładowanie – chcemy widzieć postęp.
+    // Wzrosty przyjmujemy dość szybko, spadki (błąd pomiaru) dużo wolniej.
+    float diff = targetSoc - gBiosSoc;
+    if (diff >= 0.0f) {
+      alpha = 0.10f;          // szybciej akceptuj wzrosty na ładowarce
+    } else {
+      alpha = 0.02f;          // spadki na ładowarce bardzo powoli
+    }
+
+  } else if (isUnderLoad) {
+    // Obciążenie (grzanie) – nie ufamy gauge'owi, zamrażamy SOC
+    // i symulujemy powolne zużycie, żeby nie było „martwej” baterii.
+    targetSoc = gBiosSoc - 0.005f; // ~0.1%/s przy 20 Hz
+    alpha     = 1.0f;
+
+  } else if (isRecovering) {
+    // Recovery – napięcie odbija w górę, gauge potrafi zgłosić fałszywy wzrost.
+    if (targetSoc > gBiosSoc) {
+      // Wzrost w oknie recovery ignorujemy (trzymamy stary SOC).
+      targetSoc = gBiosSoc;
+      alpha     = 0.0f;
+    } else if (targetSoc < gBiosSoc) {
+      // Jeśli mimo recovery gauge pokazuje niżej – to prawdopodobnie realny spadek.
+      alpha = 0.05f;
+    }
+
+  } else {
+    // Spoczynek – telefon leży na stole
+    float diff = targetSoc - gBiosSoc;
+    if (diff < 0.0f) {
+      // Normalne, powolne rozładowanie
+      alpha = 0.05f;
+    } else if (diff > 3.0f) {
+      // Duża korekta w górę (np. korekta kalibracji gauge'a) – bardzo wolno
+      alpha = 0.01f;
+    } else {
+      // Małe wzrosty w spoczynku ignorujemy (monotoniczne rozładowanie w UI)
+      alpha = 0.0f;
+    }
+  }
+
+  // Aplikacja filtra SOC
+  if (alpha > 0.0f && isfinite(targetSoc) && isfinite(gBiosSoc)) {
+    gBiosSoc += (targetSoc - gBiosSoc) * alpha;
+  }
 
   // Clamp i przypisanie
   if (gBiosSoc > 100.0f) gBiosSoc = 100.0f;
@@ -1340,6 +1405,18 @@ void updateBatteryMeasurements() {
   sag    = V_rest - V_load;
 
   SOC_fast = calculateSocFromVoltage(V_rest);
+
+#ifdef DEBUG_LOG
+  // Prosty log diagnostyczny do strojenia filtra baterii
+  // (nie na każdą iterację: ograniczamy do ~1 logu / 2 s)
+  static uint32_t lastBattLogMs = 0;
+  if (gNow - lastBattLogMs >= 2000UL) {
+    lastBattLogMs = gNow;
+    DBG("BATT: rawV=%.3fV V_rest=%.3fV V_load=%.3fV sag=%.3fV rawSOC=%.1f%% slowSOC=%.1f%% state=%s charging=%d load=%d rec=%d\n",
+        rawV, V_rest, V_load, sag, rawSoc, SOC_slow,
+        stateToString(state), (int)isCharging, (int)isUnderLoad, (int)isRecovering);
+  }
+#endif
 
   // korekta FULL po długim czasie przy ~4.2 V
   static uint32_t fullTimerStart = 0;
