@@ -1,7 +1,7 @@
 /*dupa
   Sterownik baterii 1S (np. Molicel P50B) z MAX17043 i BMS 16 A
   -------------------------------------------------------------
-  Funkcje:
+  Funkcje:fffff
   - odczyt napięcia i SOC z MAX17043 (ModelGauge) z zabezpieczeniem I2C
   - filtr napięcia spoczynkowego V_rest (bez sagu)
   - detekcja sagu (V_rest - V_load) + miękka/twarda ochrona mocy
