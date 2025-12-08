@@ -1,0 +1,11 @@
+{
+	"folders": [
+		{
+			"name": "sloik",
+			"path": ".."
+		}
+	],
+	"settings": {
+		"git.ignoreLimitWarning": true
+	}
+}
