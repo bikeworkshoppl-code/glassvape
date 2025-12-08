@@ -1,4 +1,4 @@
-/*
+/*dupa
   Sterownik baterii 1S (np. Molicel P50B) z MAX17043 i BMS 16 A
   -------------------------------------------------------------
   Funkcje:
