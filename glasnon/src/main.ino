@@ -138,8 +138,6 @@ uint32_t gFanOverrideUntilMs = 0;
 // Przycisk start/stop sesji / wybudzanie (GPIO0 = BOOT na devkicie, RTC dla EXT0)
 constexpr uint8_t PIN_BUTTON_START  = 0;
 
-// Wejście wykrywania ładowarki (np. HIGH = podłączona ładowarka)
-constexpr uint8_t PIN_CHARGER_SENSE = 15;
 
 // I2C dla czujników (BMP280) – ESP32-S3: SDA=42, SCL=41
 constexpr int PIN_I2C_SDA = 42;
@@ -844,14 +842,7 @@ void updateUsbPowerDetection() {
   if (now - lastCheckMs < 100UL) return; // szybsze próbkowanie ~10 Hz
   lastCheckMs = now;
 
-  // Detekcja USB tylko w stanach spoczynkowych (IDLE / CHARGE)
-  if (state != State::IDLE && state != State::CHARGE) {
-    if (gUsbSource != UsbSource::NONE || isfinite(gUsbPowerLastW)) {
-      gUsbSource     = UsbSource::NONE;
-      gUsbPowerLastW = NAN;
-    }
-    return;
-  }
+  // Detekcja USB działa w każdym stanie (CHARGER przerywa natychmiast)
 
   float inaA = NAN, inaW = NAN;
   bool inaOk = ChargeHud::latestIna(inaA, inaW) && isfinite(inaW);
@@ -1305,12 +1296,6 @@ void wakeUpFromDeepSleep() {
 
 void goToDeepSleep() {
   gPendingDeepSleep = false; // resetuj żądanie po obsłużeniu
-  // Jeśli wykryto USB-PC, nie wchodzimy w deep sleep (utrzymuj komunikację)
-  if (gUsbSource == UsbSource::PC) {
-    VDBG("[INFO] USB PC connected -> skip deep sleep\n");
-    return;
-  }
-
   // Logujemy bieżący stan i powód
   Serial.printf("\n[INFO] Brak ruchu. Deep Sleep... state=%s flow=%.2f pull=%d motionIdleMs=%lu\n",
                 stateToString(state),
@@ -2366,7 +2351,6 @@ void setup() {
   VDBG_INIT();
   pinMode(PIN_HEATER_PWM,    OUTPUT);
   pinMode(PIN_BUTTON_START,  INPUT_PULLUP);
-  pinMode(PIN_CHARGER_SENSE, INPUT); // pin zostaje pasywny; detekcja USB po mocy z INA
   pinMode(PIN_LED_STATUS,    OUTPUT);
 
   digitalWrite(PIN_LED_STATUS, LOW);

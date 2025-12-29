@@ -105,7 +105,6 @@ constexpr uint8_t MAX6675_CS  = 18;
 constexpr uint8_t MAX6675_SO  = 37;
 
 constexpr uint8_t PIN_BUTTON_START  = 0;
-constexpr uint8_t PIN_CHARGER_SENSE = 15;
 
 constexpr int PIN_I2C_SDA = 42;
 constexpr int PIN_I2C_SCL = 41;
