@@ -1,0 +1,73 @@
+#include "cannonglass.h"
+
+void setup() {
+  DBG_INIT();
+
+  pinMode(PIN_HEATER_PWM, OUTPUT);
+  pinMode(PIN_BUTTON_START, INPUT_PULLUP);
+  pinMode(PIN_CHARGER_SENSE, INPUT);
+  pinMode(PIN_LED_STATUS, OUTPUT);
+#ifdef ESP32
+  pinMode(PIN_FAN_PWM, OUTPUT);
+  digitalWrite(PIN_FAN_PWM, LOW);
+#endif
+
+  digitalWrite(PIN_LED_STATUS, LOW);
+
+#ifdef ESP32
+  ledcSetup(HEATER_PWM_CHANNEL, HEATER_PWM_FREQ_HZ, HEATER_PWM_RES_BITS);
+  ledcAttachPin(PIN_HEATER_PWM, HEATER_PWM_CHANNEL);
+  ledcWrite(HEATER_PWM_CHANNEL, 0);
+#else
+  analogWrite(PIN_HEATER_PWM, 0);
+#endif
+
+#ifdef ESP32
+  blockingWaitMs(20);
+#endif
+
+  DBG("Boot...\n");
+#ifdef ESP32
+  wakeUpFromDeepSleep();
+#endif
+
+#ifdef ESP32
+  Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL);
+  Wire.setTimeOut(1000);
+#else
+  Wire.begin();
+#endif
+
+  initPressureSensor();
+  max6675Init();
+  motionWakeInit();
+  ChargeHud::init();
+
+  if (isMAX17043Connected()) {
+    max17043PowerOnReset();
+    blockingWaitMs(200);
+    max17043QuickStart();
+  }
+
+  gNow = millis();
+  gDoStep = false;
+
+  digitalWrite(PIN_LED_STATUS, HIGH);
+  blockingWaitMs(50);
+  digitalWrite(PIN_LED_STATUS, LOW);
+
+  DBG("Setup OK. State %s\n", stateToString(state));
+}
+
+void loop() {
+  updateTimebase();
+  updateMotionActivity();
+  updateHudOrientation();
+  updateUserInterface();
+
+#ifdef ESP32
+  if (gPendingDeepSleep && canSafelySleep()) {
+    goToDeepSleep();
+  }
+#endif
+}

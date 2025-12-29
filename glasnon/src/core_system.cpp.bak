@@ -1,0 +1,324 @@
+#include "cannonglass.h"
+
+#include <Adafruit_BMP280.h>
+
+State state = State::IDLE;
+
+uint32_t gNow = 0;
+bool gDoStep = false;
+bool gPendingDeepSleep = false;
+
+Adafruit_BMP280 bmp280Sensor;
+static bool bmp280Ready = false;
+
+#ifdef ESP32
+const gpio_num_t PINS_TO_SHUTDOWN_RTC[] = {
+  (gpio_num_t)TFT_I2C_POWER,
+  (gpio_num_t)TFT_CS_PIN,
+  (gpio_num_t)GPIO_18, (gpio_num_t)GPIO_17, (gpio_num_t)GPIO_16, (gpio_num_t)GPIO_15,
+  (gpio_num_t)GPIO_13, (gpio_num_t)GPIO_12, (gpio_num_t)GPIO_11,
+  (gpio_num_t)GPIO_10, (gpio_num_t)GPIO_09, (gpio_num_t)GPIO_06,
+  (gpio_num_t)GPIO_05, (gpio_num_t)GPIO_08, (gpio_num_t)GPIO_01,
+};
+const int NUM_PINS_TO_SHUTDOWN_RTC = sizeof(PINS_TO_SHUTDOWN_RTC) / sizeof(PINS_TO_SHUTDOWN_RTC[0]);
+
+const gpio_num_t PINS_TO_SHUTDOWN_CPU[] = {
+  (gpio_num_t)TFT_BACKLIGHT,
+  (gpio_num_t)PIN_I2C_SDA,
+  (gpio_num_t)PIN_I2C_SCL,
+  (gpio_num_t)TFT_DC_PIN,
+  (gpio_num_t)TFT_RESET_PIN,
+};
+const int NUM_PINS_TO_SHUTDOWN_CPU = sizeof(PINS_TO_SHUTDOWN_CPU) / sizeof(PINS_TO_SHUTDOWN_CPU[0]);
+#endif
+
+const char* stateToString(State s) {
+  switch (s) {
+    case State::IDLE:     return "IDLE";
+    case State::PREHEAT:  return "PREHEAT";
+    case State::SESSION:  return "SESSION";
+    case State::LOW_BATT: return "LOW_BATT";
+    case State::COOLDOWN: return "COOLDOWN";
+    case State::CHARGE:   return "CHARGE";
+    case State::FAULT:    return "FAULT";
+    default:              return "UNKNOWN";
+  }
+}
+
+#ifdef DEBUG_LOG
+void initDebugSerial() {
+  static bool dbgStarted = false;
+  if (dbgStarted) return;
+  Serial.begin(115200);
+  uint32_t start = millis();
+  while ((millis() - start) < 20U) {
+    yield();
+  }
+  Serial.printf("DEBUG START @%lu ms\n", (unsigned long)millis());
+  dbgStarted = true;
+}
+#endif
+
+static constexpr uint32_t LOOP_INTERVAL_MS = 50;
+
+void updateTimebase() {
+  uint32_t now = millis();
+  gNow = now;
+  static uint32_t lastLoopMs = 0;
+  if (now - lastLoopMs >= LOOP_INTERVAL_MS) {
+    lastLoopMs = now;
+    gDoStep = true;
+  } else {
+    gDoStep = false;
+  }
+}
+
+void blockingWaitMs(uint32_t ms) {
+  if (gDoStep) return;
+  uint32_t start = millis();
+  while (millis() - start < ms) {
+#ifdef ESP32
+    esp_task_wdt_reset();
+#endif
+    yield();
+  }
+}
+
+void i2cRecoverBus() {
+  Wire.end();
+#ifdef ESP32
+  pinMode(PIN_I2C_SCL, OUTPUT_OPEN_DRAIN);
+  pinMode(PIN_I2C_SDA, OUTPUT_OPEN_DRAIN);
+  digitalWrite(PIN_I2C_SCL, HIGH);
+  digitalWrite(PIN_I2C_SDA, HIGH);
+  delayMicroseconds(5);
+  for (uint8_t i = 0; i < 9; ++i) {
+    digitalWrite(PIN_I2C_SCL, LOW);
+    delayMicroseconds(5);
+    digitalWrite(PIN_I2C_SCL, HIGH);
+    delayMicroseconds(5);
+  }
+  // STOP condition
+  digitalWrite(PIN_I2C_SDA, LOW);
+  delayMicroseconds(5);
+  digitalWrite(PIN_I2C_SCL, HIGH);
+  delayMicroseconds(5);
+  digitalWrite(PIN_I2C_SDA, HIGH);
+  delayMicroseconds(5);
+#endif
+#ifdef ESP32
+  Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL);
+  Wire.setTimeOut(1000);
+#else
+  Wire.begin();
+#endif
+}
+
+void requestDeepSleep() {
+  gPendingDeepSleep = true;
+}
+
+bool canSafelySleep() {
+  return true;
+}
+
+bool initPressureSensor() {
+  const uint8_t addresses[] = {0x76, 0x77};
+
+  for (uint8_t addr : addresses) {
+    if (bmp280Sensor.begin(addr)) {
+      bmp280Sensor.setSampling(
+        Adafruit_BMP280::MODE_NORMAL,
+        Adafruit_BMP280::SAMPLING_X2,
+        Adafruit_BMP280::SAMPLING_X16,
+        Adafruit_BMP280::FILTER_X16,
+        Adafruit_BMP280::STANDBY_MS_1
+      );
+      bmp280Ready = true;
+      DBG("BMP280 ready @ 0x%02X\n", addr);
+      return true;
+    }
+  }
+
+  bmp280Ready = false;
+  DBG("BMP280 not detected (0x76/0x77)\n");
+  return false;
+}
+
+bool readChamberPressurePa(float &outPa) {
+  if (!bmp280Ready) return false;
+  float pressurePa = bmp280Sensor.readPressure();
+  if (!isfinite(pressurePa) || pressurePa <= 0.0f) return false;
+  outPa = pressurePa;
+  return true;
+}
+
+void max6675Init() {
+  pinMode(MAX6675_SCK, OUTPUT);
+  pinMode(MAX6675_CS, OUTPUT);
+  pinMode(MAX6675_SO, INPUT);
+  digitalWrite(MAX6675_CS, HIGH);
+  digitalWrite(MAX6675_SCK, LOW);
+}
+
+float max6675ReadCelsius() {
+  digitalWrite(MAX6675_CS, LOW);
+  delayMicroseconds(2);
+  uint16_t v = 0;
+  for (int i = 15; i >= 0; --i) {
+    digitalWrite(MAX6675_SCK, HIGH);
+    delayMicroseconds(2);
+    v <<= 1;
+    v |= (digitalRead(MAX6675_SO) & 0x1);
+    digitalWrite(MAX6675_SCK, LOW);
+    delayMicroseconds(2);
+  }
+  digitalWrite(MAX6675_CS, HIGH);
+
+  if (v & 0x4) {
+    return NAN;
+  }
+
+  v >>= 3;
+  return v * 0.25f;
+}
+
+float readTemperatureC(bool force) {
+  static constexpr uint32_t MAX6675_MIN_SAMPLE_MS = 220;
+  static uint32_t lastReadMs = 0;
+  static float lastVal = NAN;
+  uint32_t now = millis();
+
+  if (!force && (now - lastReadMs) < MAX6675_MIN_SAMPLE_MS) {
+    return lastVal;
+  }
+  lastReadMs = now;
+
+  float tC = max6675ReadCelsius();
+  if (isnan(tC) || tC < -50.0f || tC > 600.0f) {
+    return lastVal;
+  }
+
+  lastVal = tC;
+  return tC;
+}
+
+void updateMotionActivity() {
+  if (!gDoStep) return;
+#ifdef ESP32
+  static uint32_t lastMotionMs = 0;
+  bool motion = motionWakeDetect();
+  if (motion) {
+    lastMotionMs = gNow;
+  }
+  if (lastMotionMs == 0) lastMotionMs = gNow;
+
+  if ((gNow - lastMotionMs) > SLEEP_TIMEOUT_MS) {
+    requestDeepSleep();
+  }
+#endif
+}
+
+#ifdef ESP32
+void updateHudOrientation() {
+  // No IMU orientation in the minimal HW-only skeleton.
+}
+#endif
+
+void updateUserInterface() {
+  if (!gDoStep) return;
+
+  ChargeHud::HudContext hud{};
+  static bool gaugeChecked = false;
+  static bool gaugeOk = false;
+  if (!gaugeChecked) {
+    gaugeOk = isMAX17043Connected();
+    gaugeChecked = true;
+  }
+
+  if (gaugeOk) {
+    float v = NAN;
+    float soc = NAN;
+    if (max17043ReadVoltage(v)) hud.voltage = v;
+    if (max17043ReadSOC(soc)) hud.socPct = soc;
+  }
+
+  hud.charging = (digitalRead(PIN_CHARGER_SENSE) == HIGH);
+  hud.full = isfinite(hud.socPct) && (hud.socPct >= 99.0f);
+  hud.tempC = readTemperatureC();
+  if (hud.charging) {
+    hud.usb = ChargeHud::UsbIndicator::Charger;
+  }
+
+  ChargeHud::update(hud);
+}
+
+void wakeUpFromDeepSleep() {
+#ifdef ESP32
+  Serial.println("\n[DEBUG] Restore pins after deep sleep");
+  gpio_hold_dis((gpio_num_t)TFT_BACKLIGHT);
+  gpio_reset_pin((gpio_num_t)TFT_BACKLIGHT);
+  pinMode(TFT_BACKLIGHT, OUTPUT);
+  digitalWrite(TFT_BACKLIGHT, LOW);
+
+  for (int i = 0; i < NUM_PINS_TO_SHUTDOWN_RTC; i++) {
+    rtc_gpio_deinit(PINS_TO_SHUTDOWN_RTC[i]);
+  }
+  pinMode(TFT_I2C_POWER, OUTPUT);
+  digitalWrite(TFT_I2C_POWER, HIGH);
+  pinMode(TFT_CS_PIN, OUTPUT);
+  digitalWrite(TFT_CS_PIN, HIGH);
+  pinMode(TFT_DC_PIN, OUTPUT);
+  digitalWrite(TFT_DC_PIN, HIGH);
+  pinMode(TFT_RESET_PIN, OUTPUT);
+  digitalWrite(TFT_RESET_PIN, HIGH);
+  pinMode(TFT_BACKLIGHT, OUTPUT);
+  digitalWrite(TFT_BACKLIGHT, LOW);
+  Serial.println("[DEBUG] LCD power/DC/RST restored");
+#endif
+}
+
+void goToDeepSleep() {
+#ifdef ESP32
+  gPendingDeepSleep = false;
+
+  DBG("\n[INFO] Deep sleep requested\n");
+  ChargeHud::powerOff();
+
+  bool womOk = motionWakeCalibrateAndArm(false);
+  if (!womOk) {
+    DBG("[WARN] WoM not armed, skip deep sleep\n");
+    return;
+  }
+
+  max17043SetSleep(true);
+  Wire.end();
+
+  Serial.println("[DEBUG] Config CPU pins to LOW/PULLDOWN");
+  gpio_hold_dis((gpio_num_t)TFT_BACKLIGHT);
+  gpio_reset_pin((gpio_num_t)TFT_BACKLIGHT);
+  gpio_set_direction((gpio_num_t)TFT_BACKLIGHT, GPIO_MODE_OUTPUT);
+  gpio_set_pull_mode((gpio_num_t)TFT_BACKLIGHT, GPIO_PULLDOWN_ONLY);
+  gpio_set_level((gpio_num_t)TFT_BACKLIGHT, 0);
+  gpio_hold_en((gpio_num_t)TFT_BACKLIGHT);
+  gpio_deep_sleep_hold_en();
+
+  for (int i = 0; i < NUM_PINS_TO_SHUTDOWN_CPU; i++) {
+    gpio_num_t pin = PINS_TO_SHUTDOWN_CPU[i];
+    if (pin == (gpio_num_t)TFT_BACKLIGHT) continue;
+    pinMode(pin, OUTPUT);
+    digitalWrite(pin, LOW);
+    pinMode(pin, INPUT_PULLDOWN);
+  }
+
+  Serial.println("[DEBUG] Config RTC pins (0-21) to RTC_OUTPUT LOW");
+  for (int i = 0; i < NUM_PINS_TO_SHUTDOWN_RTC; i++) {
+    gpio_num_t pin = PINS_TO_SHUTDOWN_RTC[i];
+    rtc_gpio_init(pin);
+    rtc_gpio_set_direction(pin, RTC_GPIO_MODE_OUTPUT_ONLY);
+    rtc_gpio_set_level(pin, 0);
+  }
+
+  esp_deep_sleep_start();
+#endif
+}
