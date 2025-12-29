@@ -570,6 +570,8 @@ bool initMotionSensor();
 void checkUpsideOrientation();
 void calculateTtf();
 void calculateTtnsi();
+float clampFloat(float x, float lo, float hi);
+bool isChargerPresent();
 float computeReadyTargetPct() {
   if (gLastSessionOutputs.lastSessionEnergy_J > 0.0f &&
       isfinite(gLastSessionOutputs.avgSessionEnergy_J) &&
