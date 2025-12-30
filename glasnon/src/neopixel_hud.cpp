@@ -37,6 +37,7 @@ static inline float clampf(float v, float lo, float hi) {
   if (v > hi) return hi;
   return v;
 }
+// BikeWorkshop - VLAPS ver. b@ta 1.01
 
 static void blendColor(uint8_t r1, uint8_t g1, uint8_t b1,
                        uint8_t r2, uint8_t g2, uint8_t b2,

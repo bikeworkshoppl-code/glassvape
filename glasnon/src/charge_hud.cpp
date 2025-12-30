@@ -1110,3 +1110,4 @@ static void drawLogo(GFXcanvas16 &gfx, bool rotate90) {
 }
 
 } // namespace ChargeHud
+// BikeWorkshop - VLAPS ver. b@ta 1.01

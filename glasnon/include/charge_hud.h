@@ -63,3 +63,4 @@ bool latestIna(float &currentA, float &powerW);
 void powerOff();
 
 } // namespace ChargeHud
+// BikeWorkshop - VLAPS ver. b@ta 1.01

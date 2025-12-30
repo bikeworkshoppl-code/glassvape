@@ -20,3 +20,4 @@ void neoPixelUpdate(uint32_t nowMs,
                     bool inPreheat = false);
 void neoPixelPowerOffImmediate();
 void neoPixelFlashWarm(uint32_t durationMs = 250);
+// BikeWorkshop - VLAPS ver. b@ta 1.01

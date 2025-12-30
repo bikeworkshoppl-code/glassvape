@@ -21,3 +21,4 @@ Notes:
 - Hardware-specific project (sensors, display, heater, fan). Avoid changing pin maps or timings unless requested.
 - Source lives in `src/` and headers in `include/`.
 - Ignore `*.bak` files unless explicitly asked.
+<!-- BikeWorkshop - VLAPS ver. b@ta 1.01 -->

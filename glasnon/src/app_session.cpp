@@ -25,6 +25,7 @@ static void flushSessionPersistenceIfPending() {
   saveCavgToEEPROM();
   gPendingSessionPersistence = false;
 }
+// BikeWorkshop - VLAPS ver. b@ta 1.01
 
 void beginSessionLearning() {
   SOC_start_session = SOC_slow;

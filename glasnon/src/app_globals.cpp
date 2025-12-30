@@ -114,3 +114,4 @@ uint8_t pullCntOn = 0;
 uint8_t pullCntOff = 0;
 
 float gBatteryCycles = 4.0f;
+// BikeWorkshop - VLAPS ver. b@ta 1.01

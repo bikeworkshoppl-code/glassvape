@@ -15,3 +15,4 @@ bool motionWakeInit();                                     // init I2C device + 
 bool motionWakeWasCauseOfBoot();                           // true jeśli wybudzenie przez ruch (EXT1)
 bool motionWakeCalibrateAndArm(bool goToDeepSleepAfter = false);   // zwraca true jeśli WoM+EXT1 uzbrojone poprawnie
 bool motionWakeDetect(float threshold_mg = 35.0f);         // szybkie sprawdzenie, czy wykryto ruch (polling, delta osi)
+// BikeWorkshop - VLAPS ver. b@ta 1.01

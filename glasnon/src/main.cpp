@@ -79,6 +79,7 @@ void initDebugSerial() {
   Serial.printf("DEBUG START @%lu ms\n", (unsigned long)millis());
   dbgStarted = true;
 }
+// BikeWorkshop - VLAPS ver. b@ta 1.01
 #endif
 
 // ====================================================================

@@ -44,6 +44,7 @@ const char* stateToString(State s) {
     default:              return "UNKNOWN";
   }
 }
+// BikeWorkshop - VLAPS ver. b@ta 1.01
 
 #ifdef DEBUG_LOG
 void initDebugSerial() {

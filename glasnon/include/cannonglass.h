@@ -171,3 +171,4 @@ void updateHudOrientation();
 void updateUserInterface();
 void wakeUpFromDeepSleep();
 void goToDeepSleep();
+// BikeWorkshop - VLAPS ver. b@ta 1.01

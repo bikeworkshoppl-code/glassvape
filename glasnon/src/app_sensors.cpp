@@ -29,6 +29,7 @@ void max6675Init() {
   pinMode(MAX6675_SO, INPUT);
   digitalWrite(MAX6675_CS, HIGH);
 }
+// BikeWorkshop - VLAPS ver. b@ta 1.01
 
 float max6675ReadCelsius() {
   // Odczyt 16-bit (SPI mode 0): [15:3] temp * 0.25C, bit2 = fault (otwarta termopara)

@@ -58,6 +58,7 @@ void setup() {
 
   DBG("Setup OK. State %s\n", stateToString(state));
 }
+// BikeWorkshop - VLAPS ver. b@ta 1.01
 
 void loop() {
   updateTimebase();

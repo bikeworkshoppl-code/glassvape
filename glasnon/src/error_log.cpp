@@ -46,6 +46,7 @@ static void resetErrData() {
   gErrData.head = 0;
   gErrData.count = 0;
 }
+// BikeWorkshop - VLAPS ver. b@ta 1.01
 
 static void loadErrData() {
   if (gErrLoaded) return;

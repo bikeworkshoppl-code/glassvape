@@ -19,3 +19,4 @@ extern float heaterPWM;
 extern bool lowVCutActive;
 
 extern float C_avg;
+// BikeWorkshop - VLAPS ver. b@ta 1.01

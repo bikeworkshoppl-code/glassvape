@@ -356,3 +356,4 @@ bool motionWakeDetect(float threshold_mg) {
 }
 
 #endif // ESP32
+// BikeWorkshop - VLAPS ver. b@ta 1.01

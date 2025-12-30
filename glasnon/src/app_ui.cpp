@@ -34,6 +34,7 @@ float computeReadyTargetPct() {
   }
   return NAN;
 }
+// BikeWorkshop - VLAPS ver. b@ta 1.01
 
 void triggerLowBattBlink() {
   lowBattBlinkActive  = true;

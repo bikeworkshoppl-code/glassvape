@@ -12,3 +12,4 @@ void updateSocRestRecalc();
 void sanityCheckBattery();
 void safetyCheck();
 void enforceChargePriority();
+// BikeWorkshop - VLAPS ver. b@ta 1.01

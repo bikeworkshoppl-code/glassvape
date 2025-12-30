@@ -9,6 +9,7 @@ static inline float clampf(float v, float lo, float hi) {
     if (v > hi) return hi;
     return v;
 }
+// BikeWorkshop - VLAPS ver. b@ta 1.01
 
 void SessionController::begin(uint32_t nowMs) {
     state             = VapeState::IDLE_READY;

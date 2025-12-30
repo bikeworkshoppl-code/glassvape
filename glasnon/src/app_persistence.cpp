@@ -97,3 +97,4 @@ void saveCavgToEEPROM() {
 void loadCavgFromEEPROM() {}
 void saveCavgToEEPROM() {}
 #endif
+// BikeWorkshop - VLAPS ver. b@ta 1.01

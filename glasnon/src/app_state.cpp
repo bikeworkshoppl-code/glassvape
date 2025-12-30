@@ -15,3 +15,4 @@ float heaterPWM = 0.0f;
 bool lowVCutActive = false;
 
 float C_avg = 5.0f;
+// BikeWorkshop - VLAPS ver. b@ta 1.01

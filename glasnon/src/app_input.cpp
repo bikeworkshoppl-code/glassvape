@@ -82,6 +82,7 @@ void handleSerialCommands() {
     }
   }
 }
+// BikeWorkshop - VLAPS ver. b@ta 1.01
 
 // Debouncer przycisku (tymczasowy input; docelowo zastąpią go gesty/podciśnienie)
 class ButtonDebouncer {

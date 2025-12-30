@@ -5,6 +5,7 @@ float clampFloat(float x, float lo, float hi) {
   if (x > hi) return hi;
   return x;
 }
+// BikeWorkshop - VLAPS ver. b@ta 1.01
 
 const char* stateToString(State s) {
   switch (s) {

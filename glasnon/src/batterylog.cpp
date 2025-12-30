@@ -90,6 +90,7 @@ float calculateSocFromVoltage(float v) {
   if (v < 3.95f) return 50.0f + 25.0f * (v - 3.80f) / 0.15f;  // 50..75%
   return 75.0f + 25.0f * (v - 3.95f) / 0.25f;                 // 75..100%
 }
+// BikeWorkshop - VLAPS ver. b@ta 1.01
 
 // Krzywa OCV dla Molicel P50B
 float voltageToSocP50B(float v) {

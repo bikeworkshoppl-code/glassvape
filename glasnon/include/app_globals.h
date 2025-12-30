@@ -111,3 +111,4 @@ extern uint8_t pullCntOn;
 extern uint8_t pullCntOff;
 
 extern float gBatteryCycles;
+// BikeWorkshop - VLAPS ver. b@ta 1.01

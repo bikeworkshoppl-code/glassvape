@@ -87,3 +87,4 @@ constexpr float NOISE_THRESHOLD = 0.03f;      // g (margines ~3% żeby drobne b�
 constexpr float UPSIDE_ENTER_THRESH = -0.60f; // Y poniżej ~-0.6g => uznaj "odwrócone"
 constexpr float UPSIDE_EXIT_THRESH  = -0.45f; // histereza wyjścia
 constexpr uint32_t UPSIDE_CONFIRM_MS = 1000;  // potwierdzenie upside przed zablokowaniem
+// BikeWorkshop - VLAPS ver. b@ta 1.01

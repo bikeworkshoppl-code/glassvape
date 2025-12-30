@@ -58,3 +58,4 @@ void updateSmartBatteryManager();
 void initBatteryPersistence();
 void saveBatteryPersistence();
 void resetBatteryEnergyState(bool useSoc);
+// BikeWorkshop - VLAPS ver. b@ta 1.01

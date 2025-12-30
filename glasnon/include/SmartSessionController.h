@@ -18,6 +18,7 @@ enum class VapeState : uint8_t {
     FAULT
     // DEEPSLEEP zostawiamy po Twojej stronie (możesz go dodać, jeśli chcesz)
 };
+// BikeWorkshop - VLAPS ver. b@ta 1.01
 
 // Wejścia do maszyny stanów – wypełniasz w loop() na podstawie tego, co już masz
 struct SessionInputs {

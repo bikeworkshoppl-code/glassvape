@@ -29,6 +29,7 @@ bool sensorFaultFlag() {
   // Brak BMP280 nie blokuje pracy – tylko wyłączamy funkcje zależne od ciśnienia.
   return gaugeFaultActive || safetyCriticalError || tempFault;
 }
+// BikeWorkshop - VLAPS ver. b@ta 1.01
 
 void updateUsbPowerDetection() {
   static uint32_t lastCheckMs = 0;

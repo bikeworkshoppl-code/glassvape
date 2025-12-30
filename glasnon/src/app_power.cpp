@@ -51,6 +51,7 @@ static const int kNumPinsToShutdownCpu =
 void requestDeepSleep() {
   gPendingDeepSleep = true;
 }
+// BikeWorkshop - VLAPS ver. b@ta 1.01
 
 bool canSafelySleep() {
   if (state == State::PREHEAT || state == State::SESSION || state == State::CHARGE) {

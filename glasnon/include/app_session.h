@@ -15,3 +15,4 @@ void applySmartSessionOutputs(const SessionOutputs &out);
 void runSmartSessionController();
 void startFadeOut(uint32_t durationMs, State nextState, bool endSessionOnFinish);
 void updateFadeOut();
+// BikeWorkshop - VLAPS ver. b@ta 1.01
