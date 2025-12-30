@@ -10,19 +10,12 @@
 #include <math.h>
 #include "logo.h"
 #include "i2c_utils.h"
+#include "hw_pins.h"
 
 namespace ChargeHud {
 
-// ====== Piny TFT dla TS-ESP32-S3 (1.14" 240x135) ===========
-constexpr int TFT_SCLK = 36;
-constexpr int TFT_MOSI = 35;
-constexpr int TFT_CS   = 7;
-constexpr int TFT_DC   = 39;
-constexpr int TFT_RST  = 40;
-constexpr int TFT_BL   = 45;
-constexpr int TFT_PWR  = 21;
-
-// UWAGA: I2C używa globalnych PIN_I2C_SDA/PIN_I2C_SCL z vapglass.ino
+// ====== Pins for TS-ESP32-S3 (1.14" 240x135) ===============
+// Pins live in hw_pins.h (TFT_* and PIN_I2C_*).
 
 // Rotacja TFT (0..3) – dopasuj do orientacji obudowy
 constexpr uint8_t TFT_ROTATION = 3; // 180° obrót (1->3)
@@ -30,6 +23,9 @@ constexpr uint8_t TFT_ROTATION = 3; // 180° obrót (1->3)
 // ====== Parametry baterii / ładowania ======================
 constexpr float BAT_CAPACITY_mAh              = 5000.0f;  // zmień pod realną celę
 constexpr float MIN_EFFECTIVE_CHARGE_POWER_W  = 0.5f;     // poniżej = N/A
+
+// ====== SPI (TFT) ==========================================
+constexpr uint32_t TFT_SPI_HZ = 40000000UL; // 40 MHz; jeśli pojawią się artefakty, obniż (np. 24000000)
 
 // ====== Kolory / styl ======================================
 constexpr uint16_t C_BG        = ST77XX_BLACK;
@@ -42,6 +38,13 @@ constexpr uint16_t C_USB_PC       = 0x063A; // jaśniejszy turkus (#00C8D7)
 constexpr uint16_t C_USB_PC_DARK  = 0x036D; // ciemniejszy odcień (#006D71)
 constexpr uint16_t C_USB_CHG      = 0xFFE0; // żółty
 constexpr uint16_t C_USB_CHG_GLOW = 0xFD20; // ciemniejszy złoty
+constexpr uint8_t HUD_RUBY_R = 224;
+constexpr uint8_t HUD_RUBY_G = 0;
+constexpr uint8_t HUD_RUBY_B = 35;
+constexpr uint8_t HUD_BASE_R = 205; // kremowo-mleczny zieleń (A)
+constexpr uint8_t HUD_BASE_G = 226;
+constexpr uint8_t HUD_BASE_B = 198;
+constexpr uint8_t HUD_MAX_BR = 200;
 
 struct ColorStop {
   float pct;
@@ -62,6 +65,28 @@ constexpr ColorStop COLOR_STOPS[] = {
 
 static uint16_t rgbTo565(uint8_t r, uint8_t g, uint8_t b){
   return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
+}
+
+static inline float clampf(float v, float lo, float hi) {
+  if (v < lo) return lo;
+  if (v > hi) return hi;
+  return v;
+}
+
+static void blendColor(uint8_t r1, uint8_t g1, uint8_t b1,
+                       uint8_t r2, uint8_t g2, uint8_t b2,
+                       float t, uint8_t &rOut, uint8_t &gOut, uint8_t &bOut) {
+  t = clampf(t, 0.0f, 1.0f);
+  rOut = (uint8_t)roundf((1.0f - t) * r1 + t * r2);
+  gOut = (uint8_t)roundf((1.0f - t) * g1 + t * g2);
+  bOut = (uint8_t)roundf((1.0f - t) * b1 + t * b2);
+}
+
+static void scaleColor(uint8_t &r, uint8_t &g, uint8_t &b, float scale) {
+  scale = clampf(scale, 0.0f, 1.0f);
+  r = (uint8_t)roundf(r * scale);
+  g = (uint8_t)roundf(g * scale);
+  b = (uint8_t)roundf(b * scale);
 }
 
 static uint16_t batteryColor(float pct){
@@ -88,7 +113,7 @@ static uint16_t batteryColor(float pct){
 }
 
 // ====== TFT i INA260 =======================================
-Adafruit_ST7789 tft(TFT_CS, TFT_DC, TFT_MOSI, TFT_SCLK, TFT_RST);
+Adafruit_ST7789 tft(TFT_CS, TFT_DC, TFT_RST);
 Adafruit_INA260  ina260;
 bool inaPresentFlag = false;
 bool hudReady = false;
@@ -101,6 +126,25 @@ static uint32_t lastInaRetryMs = 0;
 
 static GFXcanvas16 hudCanvas(240, 135); // pełny bufor ekranu (240x135)
 static bool hudNeedsRedraw = false;
+struct RibbonSpark {
+  int16_t x;
+  int16_t y;
+  uint8_t w;
+  uint8_t h;
+};
+constexpr uint8_t MAX_RIBBON_SPARKS = 6;
+static RibbonSpark ribbonSparks[MAX_RIBBON_SPARKS];
+static uint8_t ribbonSparkCount = 0;
+static bool ribbonPrevPullDetected = false;
+static float ribbonLastFlowNorm = 0.0f;
+static uint32_t ribbonSparkNextMs = 0;
+static uint32_t ribbonSparkStartMs = 0;
+static uint32_t ribbonSparkEndMs = 0;
+static uint32_t ribbonTransStartMs = 0;
+static uint32_t ribbonTransEndMs = 0;
+static uint8_t ribbonTransFromR = 0;
+static uint8_t ribbonTransFromG = 0;
+static uint8_t ribbonTransFromB = 0;
 
 // ====== Layout bands (inside frame) ========================
 constexpr int CONTENT_PAD      = 4;   // zostaw ramkę w spokoju
@@ -109,10 +153,16 @@ constexpr int TOP_TEXT_CLEAR_H = 24;
 constexpr int MID_BAND_Y       = 38;
 constexpr int MID_BAND_H       = 40;
 constexpr int BOTTOM_BAND_Y    = 86;  // tuż pod linią podziału (85)
+constexpr int TOP_BAND_Y       = 1;
+constexpr int TOP_BAND_H       = 31;
 
 // ====== Layout helpers =====================================
 static void drawFrame();
 static void drawTop(GFXcanvas16 &gfx, float pct, bool pull, float voltage);
+static void drawTopSocOverlay(GFXcanvas16 &gfx, float pct);
+static void drawTopRibbon(GFXcanvas16 &gfx, bool pullDetected, float flowNorm,
+                          bool inSession, bool inPreheat, NeoPixelMode neoMode,
+                          uint32_t pulldogRemainingMs);
 static void drawVoltage(GFXcanvas16 &gfx, float v, float tempOrTtf, bool pull, float pct, bool charging);
 static void drawBottom(GFXcanvas16 &gfx, float current_A, float power_W, int32_t t1_sec,
                        bool charging, bool full, float readyTargetPct, float socPct,
@@ -127,7 +177,9 @@ static void renderChargeHud(float socPct, float voltage, bool charging,
                             int32_t t1_sec, float ttfSec, bool pull,
                             float readyTargetPct, UsbIndicator usb,
                             int sessionsLeft, float avgSessionDuration_s,
-                            int sessionsDone, int pullElapsedSec, float tempC, float ttnsiSec);
+                            int sessionsDone, int pullElapsedSec, float tempC, float ttnsiSec,
+                            bool inSession, bool inPreheat, float flowNorm,
+                            NeoPixelMode neoMode, uint32_t pulldogRemainingMs);
 static void applyRotation();
 static void drawBootSplash();
 static void drawLogo(GFXcanvas16 &gfx, bool rotate90 = true);
@@ -151,7 +203,7 @@ static bool initIna260() {
 }
 
 // ===========================================================
-bool init() {
+bool init(bool initialFlip) {
   // Zasilanie TFT + podświetlenie
   pinMode(TFT_PWR, OUTPUT);
   digitalWrite(TFT_PWR, HIGH);
@@ -163,9 +215,12 @@ bool init() {
   inaPresentFlag = initIna260();
 
   // SPI + TFT
-  SPI.begin(TFT_SCLK, -1, TFT_MOSI, TFT_CS);
+  // Uwaga: współdzielimy magistralę SPI z MAX6675 (MISO=MAX6675_SO).
+  SPI.begin(TFT_SCLK, MAX6675_SO, TFT_MOSI, TFT_CS);
   tft.init(135, 240);          // 1.14" 240x135
-  tft.setRotation(TFT_ROTATION);
+  tft.setSPISpeed(TFT_SPI_HZ);
+  hudFlipped = initialFlip;
+  applyRotation();
   tft.setTextWrap(false);
   tft.fillScreen(C_BG);
   drawBootSplash();            // rysuj splash do bufora + wyślij, ale bez BL
@@ -218,6 +273,10 @@ void setFlipped(bool flipped) {
   hudNeedsRedraw = true;
 }
 
+bool isFlipped() {
+  return hudFlipped;
+}
+
 void update(const HudContext &ctx) {
   if (!hudReady) return;
 
@@ -226,14 +285,18 @@ void update(const HudContext &ctx) {
   static uint32_t lastUpdateMs = 0;
   static float ttfDisplaySec   = NAN; // wygładzony TTF do wyświetlania
   static float ttnsiDisplaySec = NAN; // wygładzony TTNSI (+1 session) do wyświetlania
+  static bool lastPull         = false;
   uint32_t now = millis();
-  if (hudNeedsRedraw) {
-    lastUpdateMs = 0;      // wymuś natychmiastowe odświeżenie po flipie
+  uint32_t minIntervalMs = (ctx.inSession || ctx.inPreheat) ? 50UL : 200UL;
+  bool pullChanged = (ctx.pull != lastPull);
+  if (hudNeedsRedraw || pullChanged) {
+    lastUpdateMs = 0;      // wymuś natychmiastowe odświeżenie po flipie/pullu
     hudNeedsRedraw = false;
-  } else if (now - lastUpdateMs < 200) {
-    return; // odświeżanie ~5 Hz
+  } else if (now - lastUpdateMs < minIntervalMs) {
+    return; // odświeżanie ~5 Hz (szybciej w sesji/preheat)
   }
   lastUpdateMs = now;
+  lastPull = ctx.pull;
 
   // Retry INA260 init cyklicznie jeśli nie złapało przy starcie (np. rail wstawał wolno)
   if (!inaPresentFlag) {
@@ -257,13 +320,21 @@ void update(const HudContext &ctx) {
     // lekkie wygładzenie, żeby szpilki I2C/INA nie migały na HUD
     static float emaA = NAN;
     static float emaW = NAN;
-    const float ALPHA = 0.3f;
+    const float ALPHA = 0.15f;
+    const float DEAD_A = 0.02f;
+    const float DEAD_W = 0.10f;
     if (!isfinite(emaA) || !isfinite(emaW)) {
       emaA = currentA;
       emaW = powerW;
     } else {
-      emaA += ALPHA * (currentA - emaA);
-      emaW += ALPHA * (powerW - emaW);
+      float deltaA = currentA - emaA;
+      float deltaW = powerW - emaW;
+      if (fabsf(deltaA) >= DEAD_A) {
+        emaA += ALPHA * deltaA;
+      }
+      if (fabsf(deltaW) >= DEAD_W) {
+        emaW += ALPHA * deltaW;
+      }
     }
     currentA = emaA;
     powerW   = emaW;
@@ -325,11 +396,29 @@ void update(const HudContext &ctx) {
     ttnsiDisplaySec = NAN;
   }
 
+  // HUD-only: delikatne odszumianie temperatury (bez wplywu na sterowanie)
+  static float tempEma = NAN;
+  float tempForHud = ctx.tempC;
+  if (isfinite(tempForHud)) {
+    if (!isfinite(tempEma)) {
+      tempEma = tempForHud;
+    } else {
+      float delta = tempForHud - tempEma;
+      float alpha = (fabsf(delta) >= 5.0f) ? 0.5f : 0.2f;
+      tempEma += alpha * delta;
+    }
+    tempForHud = tempEma;
+  } else {
+    tempEma = NAN;
+  }
+
   renderChargeHud(ctx.socPct, ctx.voltage, ctx.charging, ctx.full,
                   currentA, powerW, t1_sec, ttfForHud, ctx.pull,
                   ctx.readyTargetPct, ctx.usb, ctx.sessionsLeft,
                   ctx.avgSessionDuration_s, ctx.sessionsDone,
-                  ctx.pullElapsedSec, ctx.tempC, ttnsiForHud);
+                  ctx.pullElapsedSec, tempForHud, ttnsiForHud,
+                  ctx.inSession, ctx.inPreheat, ctx.flowNorm,
+                  ctx.neoMode, ctx.pulldogRemainingMs);
 }
 
 // ===========================================================
@@ -435,6 +524,203 @@ static void drawTop(GFXcanvas16 &gfx, float pct, bool pull, float voltage) {
 
   // ikona baterii po prawej
   drawBatteryIconCanvas(gfx, 120, 6, 104, 20, pct);
+}
+
+static void drawTopSocOverlay(GFXcanvas16 &gfx, float pct) {
+  gfx.setFont(&FreeSans9pt7b);
+  uint16_t colPct = batteryColor(pct);
+  gfx.setTextColor(colPct, C_BG);
+
+  char bufPct[16];
+  if (isfinite(pct)) {
+    snprintf(bufPct, sizeof(bufPct), "%3.0f%%", pct);
+  } else {
+    snprintf(bufPct, sizeof(bufPct), "N/A");
+  }
+
+  int16_t x1, y1;
+  uint16_t wTxt, hTxt;
+  gfx.getTextBounds(bufPct, 0, 0, &x1, &y1, &wTxt, &hTxt);
+
+  int16_t x = (gfx.width() - (int)wTxt) / 2;
+  int16_t y = TOP_BAND_Y + (TOP_BAND_H - (int)hTxt) / 2 - y1;
+
+  gfx.fillRoundRect(x - 4, y + y1 - 2, wTxt + 8, hTxt + 4, 3, C_BG);
+  gfx.setCursor(x, y);
+  gfx.print(bufPct);
+}
+
+static void fillTopBandGradient(GFXcanvas16 &gfx, uint8_t r, uint8_t g, uint8_t b) {
+  const int x0 = 1;
+  const int y0 = TOP_BAND_Y;
+  const int w = gfx.width() - 2;
+  const int h = TOP_BAND_H;
+  for (int y = 0; y < h; ++y) {
+    float t = (h > 1) ? ((float)y / (float)(h - 1)) : 0.0f;
+    float shade = 0.85f + 0.15f * sinf(PI * t);
+    uint8_t rr = (uint8_t)roundf(r * shade);
+    uint8_t gg = (uint8_t)roundf(g * shade);
+    uint8_t bb = (uint8_t)roundf(b * shade);
+    gfx.drawFastHLine(x0, y0 + y, w, rgbTo565(rr, gg, bb));
+  }
+}
+
+static void seedRibbonSparks(uint8_t count, float flowNorm) {
+  if (count > MAX_RIBBON_SPARKS) count = MAX_RIBBON_SPARKS;
+  ribbonSparkCount = count;
+  int maxW = hudCanvas.width() - 3;
+  for (uint8_t i = 0; i < ribbonSparkCount; ++i) {
+    int w = (random(0, 100) < 25) ? 2 : 1;
+    int x = random(2, maxW);
+    if (x + w >= maxW) x = maxW - w;
+    float lenBase = 10.0f + (1.0f - flowNorm) * 10.0f; // wolny flow -> dłuższe iskry
+    int h = (int)roundf(lenBase);
+    if (h < 6) h = 6;
+    if (h > TOP_BAND_H) h = TOP_BAND_H;
+    int y = TOP_BAND_Y;
+    if (TOP_BAND_H > h) {
+      y = TOP_BAND_Y + random(0, TOP_BAND_H - h + 1);
+    }
+    ribbonSparks[i] = { (int16_t)x, (int16_t)y, (uint8_t)w, (uint8_t)h };
+  }
+}
+
+static void drawTopRibbon(GFXcanvas16 &gfx, bool pullDetected, float flowNorm,
+                          bool inSession, bool inPreheat, NeoPixelMode neoMode,
+                          uint32_t pulldogRemainingMs) {
+  uint32_t nowMs = millis();
+  float flow = isfinite(flowNorm) ? clampf(flowNorm, 0.0f, 1.0f) : 0.0f;
+
+  if (pullDetected) {
+    ribbonLastFlowNorm = flow;
+  }
+  bool sessionActive = inSession && pullDetected;
+  bool preheatActive = inPreheat && pullDetected;
+
+  if (sessionActive && pullDetected && !ribbonPrevPullDetected) {
+    ribbonTransStartMs = nowMs;
+    ribbonTransEndMs   = nowMs + 120UL;
+    ribbonSparkNextMs  = nowMs; // iskra natychmiast po wykryciu pulla
+    if (neoMode == NeoPixelMode::SessionGreen) {
+      ribbonTransFromR = 0; ribbonTransFromG = 255; ribbonTransFromB = 0;
+    } else if (neoMode == NeoPixelMode::SoakToFirstPullRuby) {
+      ribbonTransFromR = HUD_RUBY_R; ribbonTransFromG = HUD_RUBY_G; ribbonTransFromB = HUD_RUBY_B;
+    } else {
+      ribbonTransFromR = 255; ribbonTransFromG = 0; ribbonTransFromB = 0;
+    }
+  }
+  ribbonPrevPullDetected = pullDetected;
+
+  float baseScale = (float)HUD_MAX_BR / 255.0f;
+
+  // PREHEAT + pull -> alarm (czerwono-biały strobe)
+  if (preheatActive) {
+    bool white = ((nowMs / 50UL) % 2UL) == 0UL;
+    uint8_t r = 255;
+    uint8_t g = white ? 255 : 0;
+    uint8_t b = white ? 255 : 0;
+    scaleColor(r, g, b, baseScale);
+    fillTopBandGradient(gfx, r, g, b);
+    return;
+  }
+
+  // SESSION + pull -> fanfare (baza + rubinowe iskry)
+  if (sessionActive) {
+    uint8_t baseR = HUD_BASE_R;
+    uint8_t baseG = HUD_BASE_G;
+    uint8_t baseB = HUD_BASE_B;
+    if (ribbonTransEndMs != 0 && nowMs < ribbonTransEndMs) {
+      float t = (float)(nowMs - ribbonTransStartMs) / (float)(ribbonTransEndMs - ribbonTransStartMs);
+      blendColor(ribbonTransFromR, ribbonTransFromG, ribbonTransFromB,
+                 HUD_BASE_R, HUD_BASE_G, HUD_BASE_B, t, baseR, baseG, baseB);
+      float flash = 1.0f - t;
+      uint8_t tmpR, tmpG, tmpB;
+      blendColor(baseR, baseG, baseB, HUD_RUBY_R, HUD_RUBY_G, HUD_RUBY_B,
+                 flash * 0.35f, tmpR, tmpG, tmpB);
+      baseR = tmpR; baseG = tmpG; baseB = tmpB;
+    } else if (ribbonTransEndMs != 0) {
+      ribbonTransEndMs = 0;
+    }
+
+    scaleColor(baseR, baseG, baseB, baseScale);
+    fillTopBandGradient(gfx, baseR, baseG, baseB);
+
+    float flowUse = clampf(ribbonLastFlowNorm, 0.0f, 1.0f);
+    float hz = 1.0f + 15.0f * flowUse; // 1..16 Hz
+    uint32_t basePeriodMs = (uint32_t)roundf(1000.0f / hz);
+    if (basePeriodMs < 40UL) basePeriodMs = 40UL;
+    if (ribbonSparkNextMs == 0 || nowMs >= ribbonSparkNextMs) {
+      uint32_t jitter = basePeriodMs / 2UL;
+      uint32_t nextMs = basePeriodMs;
+      if (jitter > 0) {
+        nextMs = basePeriodMs - (jitter / 2UL) + (uint32_t)random(0, jitter + 1);
+      }
+      ribbonSparkStartMs = nowMs;
+      uint32_t sparkDurMs = (uint32_t)roundf(120.0f - 80.0f * flowUse);
+      if (sparkDurMs < 40UL) sparkDurMs = 40UL;
+      ribbonSparkEndMs = nowMs + sparkDurMs;
+      ribbonSparkNextMs = nowMs + nextMs;
+      uint8_t count = 1 + (uint8_t)roundf(flowUse * (float)(MAX_RIBBON_SPARKS - 1));
+      seedRibbonSparks(count, flowUse);
+    }
+
+    float sparkAlpha = 0.0f;
+    if (nowMs >= ribbonSparkStartMs && nowMs < ribbonSparkEndMs) {
+      float t = (float)(nowMs - ribbonSparkStartMs) / (float)(ribbonSparkEndMs - ribbonSparkStartMs);
+      float wave = sinf(PI * t);
+      float intensity = 0.35f + 0.65f * flowUse;
+      sparkAlpha = wave * intensity;
+    }
+
+    if (sparkAlpha > 0.001f && ribbonSparkCount > 0) {
+      uint8_t rubyR = HUD_RUBY_R;
+      uint8_t rubyG = HUD_RUBY_G;
+      uint8_t rubyB = HUD_RUBY_B;
+      scaleColor(rubyR, rubyG, rubyB, baseScale);
+      uint8_t sparkR, sparkG, sparkB;
+      blendColor(baseR, baseG, baseB, rubyR, rubyG, rubyB, sparkAlpha, sparkR, sparkG, sparkB);
+      uint16_t col = rgbTo565(sparkR, sparkG, sparkB);
+      for (uint8_t i = 0; i < ribbonSparkCount; ++i) {
+        const RibbonSpark &s = ribbonSparks[i];
+        gfx.fillRect(s.x, s.y, s.w, s.h, col);
+      }
+    }
+    return;
+  }
+
+  // Ostrzeżenie pulldoga: ostatnie 4 s – płynne pulsowanie rubinowe
+  if (pulldogRemainingMs > 0 && pulldogRemainingMs <= 4000UL) {
+    constexpr uint32_t PERIOD_MS = 600;
+    float phase = fmodf((float)nowMs / (float)PERIOD_MS, 1.0f);
+    float wave  = 0.5f * (1.0f + sinf(2.0f * PI * phase));
+    float brF   = 70.0f + wave * 185.0f; // 70..255
+    float scale = (brF / 255.0f) * baseScale;
+    uint8_t r = HUD_RUBY_R;
+    uint8_t g = HUD_RUBY_G;
+    uint8_t b = HUD_RUBY_B;
+    scaleColor(r, g, b, scale);
+    fillTopBandGradient(gfx, r, g, b);
+    return;
+  }
+
+  uint8_t r = HUD_BASE_R;
+  uint8_t g = HUD_BASE_G;
+  uint8_t b = HUD_BASE_B;
+  switch (neoMode) {
+    case NeoPixelMode::PreheatRed:
+      r = 255; g = 0; b = 0;
+      break;
+    case NeoPixelMode::SoakToFirstPullRuby:
+      r = HUD_RUBY_R; g = HUD_RUBY_G; b = HUD_RUBY_B;
+      break;
+    case NeoPixelMode::SessionGreen:
+      r = 0; g = 255; b = 0;
+      break;
+    default:
+      break;
+  }
+  scaleColor(r, g, b, baseScale);
+  fillTopBandGradient(gfx, r, g, b);
 }
 
 // Wspólna funkcja: jeśli charging=true, interpretujemy tempOrTtf jako czas; w przeciwnym razie jako temp
@@ -626,7 +912,7 @@ static void drawBottom(GFXcanvas16 &gfx, float current_A, float power_W, int32_t
   uint16_t mainCol = C_TXT;
   uint16_t outlineCol = C_TXT;
   if (sessionsLeft >= 0) {
-    if (sessionsLeft > 6) {
+    if (sessionsLeft >= 5) {
       mainCol = 0x07E0; // zielony
       outlineCol = 0x03A0; // ciemniejszy zielony
     } else if (sessionsLeft >= 3) {
@@ -751,10 +1037,38 @@ static void renderChargeHud(float socPct, float voltage, bool charging,
                             int32_t t1_sec, float ttfSec, bool pull,
                             float readyTargetPct, UsbIndicator usb,
                             int sessionsLeft, float avgSessionDuration_s,
-                            int sessionsDone, int pullElapsedSec, float tempC, float ttnsiSec) {
+                            int sessionsDone, int pullElapsedSec, float tempC, float ttnsiSec,
+                            bool inSession, bool inPreheat, float flowNorm,
+                            NeoPixelMode neoMode, uint32_t pulldogRemainingMs) {
   hudCanvas.fillScreen(C_BG);
   drawFrame();
-  drawTop(hudCanvas, socPct, pull, voltage);
+  uint32_t nowMs = millis();
+  static bool lastActive = false;
+  static uint32_t nextSocOverlayMs = 0;
+  static uint32_t socOverlayUntilMs = 0;
+  bool active = (inSession || inPreheat);
+  if (active) {
+    if (!lastActive) {
+      socOverlayUntilMs = nowMs + 2000UL;
+      nextSocOverlayMs = nowMs + 15000UL;
+    } else if (nextSocOverlayMs != 0 && nowMs >= nextSocOverlayMs) {
+      socOverlayUntilMs = nowMs + 2000UL;
+      nextSocOverlayMs = nowMs + 15000UL;
+    }
+  } else {
+    socOverlayUntilMs = 0;
+    nextSocOverlayMs = 0;
+  }
+  lastActive = active;
+
+  if (inSession || inPreheat) {
+    drawTopRibbon(hudCanvas, pull, flowNorm, inSession, inPreheat, neoMode, pulldogRemainingMs);
+    if (socOverlayUntilMs > nowMs) {
+      drawTopSocOverlay(hudCanvas, socPct);
+    }
+  } else {
+    drawTop(hudCanvas, socPct, pull, voltage);
+  }
   // w trybie charge pokazujemy TTF, poza charge – temperaturę
   if (charging) {
     drawVoltage(hudCanvas, voltage, ttfSec, pull, socPct, true);

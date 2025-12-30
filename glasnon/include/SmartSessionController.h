@@ -4,6 +4,8 @@
 #include <math.h>
 #include <QuickPID.h>
 
+#include "app_constants.h"
+
 // Główne stany wysokopoziomowe
 enum class VapeState : uint8_t {
     IDLE_READY,
@@ -26,6 +28,7 @@ struct SessionInputs {
 
     bool pullDetected     = false; // z czujnika / heurystyki
     bool chargerConnected = false; // USB / ładowarka
+    bool pressureFault    = false; // awaria czujnika ciśnienia (pulldog wstrzymany)
 
     bool sensorFault   = false; // MAX17043 / INA / temp itp.
     bool overTempBlock = false; // jak później dodasz model temp. bloku
@@ -61,6 +64,7 @@ struct SessionOutputs {
     bool displayOn       = true;
     float preheatProgress = 0.0f;      // 0–1 (ile % smart-preheatu zrobione)
     bool preheatTimedOut = false;
+    uint32_t pulldogRemainingMs = 0;  // ms do końca pulldoga (0 = nieaktywny)
 
     // Cooldown
     bool fastCooldown = false;         // możesz tym włączyć mocniejszy nawiew w FAULT
@@ -79,13 +83,14 @@ public:
 
 private:
     // Konfiguracja (dopasujesz później pod realne testy)
-    static constexpr float PREHEAT_TEMP_LIMIT_C    = 270.0f;  // zakończ preheat przy ~270°C
+    static constexpr float PREHEAT_TEMP_LIMIT_C    = PREHEAT_PEAK_C;  // zakończ preheat przy peak (+5%)
     static constexpr float PREHEAT_TIMEOUT_S       = 240.0f;  // wymuś przejście do SOAK po 4 min
     static constexpr float PREHEAT_SOAK_TIME_S     = 20.0f;   // czas wyrównania temp po preheat
     static constexpr float PREHEAT_SOAK_POWER_W    = 20.0f;    // delikatne podtrzymanie w soak
-    static constexpr float DEFAULT_SESSION_ENERGY_J= 2500.0f;  // startowy punkt EMA energii sesji (nie do sessionsLeft)
+    static constexpr float DEFAULT_SESSION_ENERGY_J= 6600.0f;  // startowy punkt EMA energii sesji (nie do sessionsLeft)
     static constexpr float SESSION_MAX_HARD_S      = 0.0f;     // twardy limit sesji wyłączony
     static constexpr float COOLDOWN_MIN_TIME_S     = 10.0f;    // minimalny cooldown
+    static constexpr uint32_t SESSION_VALID_MIN_MS = 20000UL;  // minimalny czas sesji od pierwszego pulla
 
     static constexpr float NORMAL_PREHEAT_W        = 90.0f;     // mocny preheat dla szybszego dojścia do celu
     static constexpr float NORMAL_SESSION_W        = 35.0f;
@@ -143,6 +148,7 @@ private:
     float avgSessionEnergy_J      = DEFAULT_SESSION_ENERGY_J;
     float lastSessionEnergy_J     = 0.0f;
     bool  hadPullInSession        = false;
+    uint32_t firstPullMs          = 0;
 
     // Wentylator – logika pufów w preheacie
     uint8_t  preheatPuffIndex     = 0;

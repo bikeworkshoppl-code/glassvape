@@ -9,6 +9,10 @@ constexpr uint8_t NEOPIXEL_COUNT    = 1;
 constexpr uint8_t RUBY_R = 224;
 constexpr uint8_t RUBY_G = 0;   // podbij do 5, jeśli diody są za ciemne
 constexpr uint8_t RUBY_B = 35;
+constexpr uint8_t BASE_R = 205; // kremowo-mleczny zieleń (A)
+constexpr uint8_t BASE_G = 226;
+constexpr uint8_t BASE_B = 198;
+constexpr uint8_t MAX_BR = 200;
 
 static Adafruit_NeoPixel neo(NEOPIXEL_COUNT, NEOPIXEL_PIN, NEO_GRB + NEO_KHZ800);
 static NeoPixelMode currentMode = NeoPixelMode::Off;
@@ -16,6 +20,32 @@ static uint32_t modeStartMs     = 0;
 static bool powerOn             = false;
 static bool offShown            = true;
 static uint32_t flashUntilMs    = 0;
+static float preheatEma         = NAN;
+static bool prevPullDetected    = false;
+static float lastFlowNorm       = 0.0f;
+static uint32_t sparkNextMs     = 0;
+static uint32_t sparkStartMs    = 0;
+static uint32_t sparkEndMs      = 0;
+static uint32_t sessionTransStartMs = 0;
+static uint32_t sessionTransEndMs   = 0;
+static uint8_t transFromR = 0;
+static uint8_t transFromG = 0;
+static uint8_t transFromB = 0;
+
+static inline float clampf(float v, float lo, float hi) {
+  if (v < lo) return lo;
+  if (v > hi) return hi;
+  return v;
+}
+
+static void blendColor(uint8_t r1, uint8_t g1, uint8_t b1,
+                       uint8_t r2, uint8_t g2, uint8_t b2,
+                       float t, uint8_t &rOut, uint8_t &gOut, uint8_t &bOut) {
+  t = clampf(t, 0.0f, 1.0f);
+  rOut = (uint8_t)roundf((1.0f - t) * r1 + t * r2);
+  gOut = (uint8_t)roundf((1.0f - t) * g1 + t * g2);
+  bOut = (uint8_t)roundf((1.0f - t) * b1 + t * b2);
+}
 
 static void ensurePowerOn() {
   if (powerOn) return;
@@ -58,7 +88,9 @@ static uint8_t cosineWave(uint32_t nowMs, uint32_t periodMs, uint8_t maxBrightne
 
 static void showColor(uint8_t r, uint8_t g, uint8_t b, uint8_t brightness) {
   if (!powerOn) return;
-  neo.setBrightness(brightness);
+  uint8_t br = brightness;
+  if (br > MAX_BR) br = MAX_BR;
+  neo.setBrightness(br);
   neo.setPixelColor(0, neo.Color(r, g, b));
   neo.show();
   offShown = (brightness == 0);
@@ -77,6 +109,7 @@ void neoPixelSetMode(NeoPixelMode mode) {
   if (mode == currentMode) return;
   currentMode = mode;
   modeStartMs = millis();
+  preheatEma  = NAN;
 
   if (mode == NeoPixelMode::Off) {
     if (powerOn) {
@@ -90,7 +123,13 @@ void neoPixelSetMode(NeoPixelMode mode) {
   ensurePowerOn();
 }
 
-void neoPixelUpdate(uint32_t nowMs, float preheatProgress) {
+void neoPixelUpdate(uint32_t nowMs,
+                    float preheatProgress,
+                    uint32_t pulldogRemainingMs,
+                    bool pullDetected,
+                    float flowNorm,
+                    bool inSession,
+                    bool inPreheat) {
   if (flashUntilMs != 0) {
     if (nowMs < flashUntilMs) {
       uint32_t periodMs = flashUntilMs - modeStartMs;
@@ -102,6 +141,108 @@ void neoPixelUpdate(uint32_t nowMs, float preheatProgress) {
       flashUntilMs = 0;
       // po błysku kontynuuj normalną logikę
     }
+  }
+
+  float flow = clampf(flowNorm, 0.0f, 1.0f);
+  if (pullDetected) {
+    lastFlowNorm = flow;
+  }
+
+  bool sessionActive = inSession && pullDetected;
+  bool preheatActive = inPreheat && pullDetected;
+
+  // Start pulla w sesji: szybkie przejście do bazy z delikatnym rubinowym błyskiem
+  if (sessionActive && pullDetected && !prevPullDetected) {
+    sessionTransStartMs = nowMs;
+    sessionTransEndMs   = nowMs + 120UL;
+    sparkNextMs = nowMs; // natychmiastowa iskra po wykryciu
+    if (currentMode == NeoPixelMode::SessionGreen) {
+      transFromR = 0; transFromG = 255; transFromB = 0;
+    } else if (currentMode == NeoPixelMode::SoakToFirstPullRuby) {
+      transFromR = RUBY_R; transFromG = RUBY_G; transFromB = RUBY_B;
+    } else {
+      transFromR = 255; transFromG = 0; transFromB = 0;
+    }
+  }
+  prevPullDetected = pullDetected;
+
+  // PREHEAT + pull -> alarm (czerwono-białe strobe)
+  if (preheatActive) {
+    ensurePowerOn();
+    bool white = ((nowMs / 50UL) % 2UL) == 0UL; // ~10 Hz strobe
+    if (white) {
+      showColor(255, 255, 255, MAX_BR);
+    } else {
+      showColor(255, 0, 0, MAX_BR);
+    }
+    return;
+  }
+
+  // SESSION + pull -> fanfare (baza + rubinowe iskry)
+  if (sessionActive) {
+    ensurePowerOn();
+    float flowUse = clampf(lastFlowNorm, 0.0f, 1.0f);
+
+    // baza + szybkie przejście na start
+    uint8_t baseR = BASE_R;
+    uint8_t baseG = BASE_G;
+    uint8_t baseB = BASE_B;
+    if (sessionTransEndMs != 0 && nowMs < sessionTransEndMs) {
+      float t = (float)(nowMs - sessionTransStartMs) / (float)(sessionTransEndMs - sessionTransStartMs);
+      blendColor(transFromR, transFromG, transFromB, BASE_R, BASE_G, BASE_B, t, baseR, baseG, baseB);
+      float flash = 1.0f - t;
+      uint8_t tmpR, tmpG, tmpB;
+      blendColor(baseR, baseG, baseB, RUBY_R, RUBY_G, RUBY_B, flash * 0.35f, tmpR, tmpG, tmpB);
+      baseR = tmpR; baseG = tmpG; baseB = tmpB;
+    } else if (sessionTransEndMs != 0) {
+      sessionTransEndMs = 0;
+    }
+
+    // iskry: 1..16 Hz, krótsze przy większym flow
+    float hz = 1.0f + 15.0f * flowUse;
+    uint32_t basePeriodMs = (uint32_t)roundf(1000.0f / hz);
+    if (basePeriodMs < 40UL) basePeriodMs = 40UL;
+    if (sparkNextMs == 0 || nowMs >= sparkNextMs) {
+      uint32_t jitter = basePeriodMs / 2UL;
+      uint32_t nextMs = basePeriodMs;
+      if (jitter > 0) {
+        nextMs = basePeriodMs - (jitter / 2UL) + (uint32_t)random(0, jitter + 1);
+      }
+      sparkStartMs = nowMs;
+      uint32_t sparkDurMs = (uint32_t)roundf(120.0f - 80.0f * flowUse);
+      if (sparkDurMs < 40UL) sparkDurMs = 40UL;
+      sparkEndMs = nowMs + sparkDurMs;
+      sparkNextMs = nowMs + nextMs;
+    }
+
+    float sparkAlpha = 0.0f;
+    if (nowMs >= sparkStartMs && nowMs < sparkEndMs) {
+      float t = (float)(nowMs - sparkStartMs) / (float)(sparkEndMs - sparkStartMs);
+      float wave = sinf(PI * t); // szybki peak
+      float intensity = 0.35f + 0.65f * flowUse;
+      sparkAlpha = wave * intensity;
+    }
+
+    uint8_t outR = baseR;
+    uint8_t outG = baseG;
+    uint8_t outB = baseB;
+    if (sparkAlpha > 0.001f) {
+      blendColor(baseR, baseG, baseB, RUBY_R, RUBY_G, RUBY_B, sparkAlpha, outR, outG, outB);
+    }
+    showColor(outR, outG, outB, MAX_BR);
+    return;
+  }
+
+  // Ostrzeżenie pulldoga: ostatnie 4 s – płynne pulsowanie rubinowe
+  if (pulldogRemainingMs > 0 && pulldogRemainingMs <= 4000UL) {
+    ensurePowerOn();
+    constexpr uint32_t PERIOD_MS = 600; // ~1.6 Hz, łagodne pulsowanie
+    float phase = fmodf((float)nowMs / (float)PERIOD_MS, 1.0f);
+    float wave  = 0.5f * (1.0f + sinf(2.0f * PI * phase)); // 0..1
+    float brF   = 70.0f + wave * 185.0f; // 70..255, bez całkowitego zgaszenia
+    uint8_t br  = (uint8_t)roundf(brF);
+    showColor(RUBY_R, RUBY_G, RUBY_B, br);
+    return;
   }
 
   switch (currentMode) {
@@ -117,11 +258,18 @@ void neoPixelUpdate(uint32_t nowMs, float preheatProgress) {
       ensurePowerOn();
       if (preheatProgress < 0.0f) preheatProgress = 0.0f;
       if (preheatProgress > 1.0f) preheatProgress = 1.0f;
-      // Mapujemy postęp (0.0-1.0) bezpośrednio na jasność (0-255)
-      // Używamy liniowego mapowania — im bliżej 1.0 tym jaśniej.
-      uint8_t brightness = (uint8_t)roundf(preheatProgress * 255.0f);
-      // Eliminujemy migotanie przy bardzo małych wartościach
-      if (brightness < 5 && preheatProgress > 0.01f) brightness = 5;
+      // Wygładzanie progresu, żeby nie skakało wraz z próbkami temp
+      if (!isfinite(preheatEma)) {
+        preheatEma = preheatProgress;
+      } else {
+        float delta = preheatProgress - preheatEma;
+        float alpha = (fabsf(delta) > 0.15f) ? 0.45f : 0.2f;
+        preheatEma += alpha * delta;
+      }
+      // Easing/gamma dla przyjemniejszego rozświetlania
+      float eased = powf(preheatEma, 1.6f);
+      uint8_t brightness = (uint8_t)roundf(eased * 255.0f);
+      if (brightness < 5 && preheatEma > 0.01f) brightness = 5;
       showColor(255, 0, 0, brightness);
       return;
     }

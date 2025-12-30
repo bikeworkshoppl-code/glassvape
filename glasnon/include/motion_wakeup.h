@@ -1,14 +1,14 @@
 #pragma once
 
 #include <Arduino.h>
+#include "hw_pins.h"
 
 #ifdef ESP32
 #include <esp_sleep.h>
 #endif
 
 // RTC-capable pin for QMI8658 motion interrupt.
-// Dostosuj do swojego modułu; tutaj GPIO3 (RTC) jak na devkicie TS-ESP32-S3.
-constexpr int PIN_MOTION_INT = 3;
+// See hw_pins.h (PIN_MOTION_INT).
 
 // Public API
 bool motionWakeInit();                                     // init I2C device + INT pin

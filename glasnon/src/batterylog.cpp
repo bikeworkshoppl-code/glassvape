@@ -1,5 +1,13 @@
 #include "batterylog.h"
 
+#include "app_constants.h"
+#include "app_control.h"
+#include "app_globals.h"
+#include "app_safety.h"
+#include "app_state.h"
+#include "app_utils.h"
+#include "error_log.h"
+
 #include <Arduino.h>
 #include <Wire.h>
 #include <math.h>
@@ -10,21 +18,6 @@
 #include "i2c_utils.h"
 #include <Preferences.h>
 
-// Forwardy do symboli z vapglass.ino
-extern State state;
-extern SessionOutputs gLastSessionOutputs;
-extern bool gDoStep;
-extern uint32_t gNow;
-extern uint32_t lastBatteryReadMs;
-extern bool heaterOn;
-extern float heaterPWM;
-extern bool lowVCutActive;
-extern bool isChargerPresent();
-extern bool isInCoolPhase();
-extern float C_avg;
-float clampFloat(float x, float lo, float hi);
-void applyHeaterPWM(float pwm);
-void safeStateTransition(State newState);
 float estimateBatteryPower();
 Preferences batteryPrefs;
 constexpr const char* BATTERY_BLOB_KEY = "bat_blob";
@@ -65,7 +58,7 @@ float V_load   = 3.8f;
 float sag      = 0.0f;
 float gBatteryVoltage = 0.0f;   // surowe napięcie z gauge (pod obciążeniem)
 float gVirtualVoltage = 0.0f;   // napięcie „bez sagu” (kompensacja IR)
-float gBattInternalRes = 0.035f; // nauczony DCIR [Ohm]
+float gBattInternalRes = 0.0128f; // start DCIR [Ohm] ~12.8 mΩ (P50B)
 float gGaugeSocRaw = NAN;       // surowy % z rejestru SOC MAX17043
 
 uint8_t max17043ErrorCount  = 0;
@@ -243,6 +236,7 @@ void recordGaugeReadResult(bool success) {
     max17043ErrorCount = 0;
     gaugeFaultActive   = false;
     batteryDataReady   = true;
+    gGaugeFaultAllowHeat = false;
     return;
   }
 
@@ -253,9 +247,9 @@ void recordGaugeReadResult(bool success) {
   if (max17043ErrorCount >= MAX17043_ERROR_MAX && !gaugeFaultActive) {
     gaugeFaultActive = true;
     batteryDataReady = false;
-    applyHeaterPWM(0.0f);
-    safeStateTransition(State::LOW_BATT);
-    Serial.printf("GAUGE FAULT: MAX17043 read failed %u times -> stop heating\n",
+    gGaugeFaultAllowHeat = (state == State::PREHEAT || state == State::SESSION);
+    errorLogAdd(ErrorCode::GaugeFault, V_cell, SOC_slow);
+    Serial.printf("GAUGE FAULT: MAX17043 read failed %u times -> recover in background\n",
                   (unsigned)max17043ErrorCount);
   }
 }
@@ -266,13 +260,15 @@ void recordGaugeReadResult(bool success) {
 
 bool lowBattWarnFlag() {
   bool lowSoc  = (SOC_slow <= SOC_LOW);
-  bool lowVolt = (V_rest <= V_REST_LOW_ENTER);
+  bool underLoad = heaterOn || gLastSessionOutputs.heaterEnable;
+  bool lowVolt = (!underLoad && (V_rest <= V_REST_LOW_ENTER));
   return lowSoc || lowVolt;
 }
 
 bool lowBattCutFlag() {
   bool criticalSoc   = (SOC_slow <= SOC_CRIT_ENTER);
-  bool criticalVolt  = (V_rest <= V_EMPTY_REST);
+  bool underLoad = heaterOn || gLastSessionOutputs.heaterEnable;
+  bool criticalVolt  = (!underLoad && (V_rest <= V_EMPTY_REST));
   return lowVCutActive || criticalSoc || criticalVolt;
 }
 
@@ -300,16 +296,59 @@ float estimateBatteryPower() {
 // ====================================================================
 
 // Szacunek użytecznej energii pakietu 1S (P50B ~18 Wh brutto → ~16 Wh użyteczne)
-constexpr float BATTERY_USABLE_WH_EST = 16.0f;
 // Rezerwa energetyczna (nie raportujemy poniżej)
 constexpr float ENERGY_RESERVE_WH     = 1.2f;
+// Docelowa liczba sesji z pełnej baterii (punkt startowy uczenia)
+constexpr float DEFAULT_SESSIONS_PER_FULL = 8.0f;
+// Zakres realistyczny sesji z pełnej baterii (clamp na średnią energię sesji)
+constexpr float MIN_SESSIONS_PER_FULL = 6.0f; // większa energia na sesję
+constexpr float MAX_SESSIONS_PER_FULL = 10.0f; // mniejsza energia na sesję
 // Startowy koszt sesji (Wh) – zanim nauczy się z realnych danych
-constexpr float SESSION_ENERGY_INIT_WH = 2.2f;
+constexpr float SESSION_ENERGY_INIT_WH =
+    (BATTERY_USABLE_WH_EST - ENERGY_RESERVE_WH) / DEFAULT_SESSIONS_PER_FULL;
+constexpr float SESSION_ENERGY_MIN_WH =
+    (BATTERY_USABLE_WH_EST - ENERGY_RESERVE_WH) / MAX_SESSIONS_PER_FULL;
+constexpr float SESSION_ENERGY_MAX_WH =
+    (BATTERY_USABLE_WH_EST - ENERGY_RESERVE_WH) / MIN_SESSIONS_PER_FULL;
 // EMA kosztu sesji (im większe, tym wolniej reaguje)
 constexpr float SESSION_ENERGY_ALPHA   = 0.2f;
+constexpr float INA_POLARITY_DETECT_W  = 0.8f; // próg wykrycia znaku mocy ładowania
 
 float gEnergyLeft_Wh    = BATTERY_USABLE_WH_EST;
 float gSessEnergyAvg_Wh = SESSION_ENERGY_INIT_WH;
+
+static int8_t gInaChargePolarity = 0; // +1: dodatnia moc = ładowanie, -1: ujemna moc = ładowanie
+
+static float socToEnergyWh(float socPct) {
+  if (!isfinite(socPct)) return NAN;
+  float wh = (socPct / 100.0f) * BATTERY_USABLE_WH_EST;
+  return clampFloat(wh, 0.0f, BATTERY_USABLE_WH_EST);
+}
+
+static void recomputeSessionsLeft() {
+  float usableWh = gEnergyLeft_Wh - ENERGY_RESERVE_WH;
+  if (usableWh < 0.0f) usableWh = 0.0f;
+  if (gSessEnergyAvg_Wh > 0.0f) {
+    gSessionsLeft = usableWh / gSessEnergyAvg_Wh;
+  } else {
+    gSessionsLeft = 0.0f;
+  }
+  if (gSessionsLeft < 0.0f) gSessionsLeft = 0.0f;
+  if (gSessionsLeft > 999.0f) gSessionsLeft = 999.0f; // sanity cap
+}
+
+void resetBatteryEnergyState(bool useSoc) {
+  float targetWh = BATTERY_USABLE_WH_EST;
+  float socWh = socToEnergyWh(SOC_slow);
+  if (useSoc && isfinite(socWh)) {
+    targetWh = socWh;
+  }
+  gEnergyLeft_Wh = targetWh;
+  gSessEnergyAvg_Wh = SESSION_ENERGY_INIT_WH;
+  gLastSessionOutputs.avgSessionEnergy_J = SESSION_ENERGY_INIT_WH * 3600.0f;
+  recomputeSessionsLeft();
+  saveBatteryPersistence();
+}
 
 void initBatteryPersistence() {
   if (!batteryPrefs.begin("bat", true)) {
@@ -340,7 +379,7 @@ void initBatteryPersistence() {
           gEnergyLeft_Wh = clampFloat(data.e_left, 0.0f, BATTERY_USABLE_WH_EST);
         }
         if (isfinite(data.e_savg) && data.e_savg > 0.1f) {
-          gSessEnergyAvg_Wh = clampFloat(data.e_savg, 0.1f, BATTERY_USABLE_WH_EST);
+          gSessEnergyAvg_Wh = clampFloat(data.e_savg, SESSION_ENERGY_MIN_WH, SESSION_ENERGY_MAX_WH);
         }
         if (isfinite(data.sess_left) && data.sess_left >= 0.0f) {
           gSessionsLeft = data.sess_left;
@@ -374,7 +413,7 @@ void initBatteryPersistence() {
       gEnergyLeft_Wh = clampFloat(eLeft, 0.0f, BATTERY_USABLE_WH_EST);
     }
     if (isfinite(eSessAvg) && eSessAvg > 0.1f) {
-      gSessEnergyAvg_Wh = clampFloat(eSessAvg, 0.1f, BATTERY_USABLE_WH_EST);
+      gSessEnergyAvg_Wh = clampFloat(eSessAvg, SESSION_ENERGY_MIN_WH, SESSION_ENERGY_MAX_WH);
     }
     // Legacy sessionsLeft – utrzymujemy dla kompatybilności wyświetlacza, ale zaraz nadpisujemy energią
     if (isfinite(sessL) && sessL >= 0.0f) {
@@ -427,13 +466,57 @@ void saveBatteryPersistence() {
 void updateSmartBatteryManager() {
   if (!gDoStep) return;
   static uint32_t lastEnergyUpdateMs = 0;
+  static uint32_t lastGaugeRecoverMs = 0;
+
+  if (gaugeFaultActive) {
+    // Okresowa próba reanimacji MAX17043 po błędzie magistrali/I2C
+    if (lastGaugeRecoverMs == 0 || (gNow - lastGaugeRecoverMs) >= 2000UL) {
+      lastGaugeRecoverMs = gNow;
+      i2cRecoverBus();
+      max17043PowerOnReset();
+      max17043SetRcomp(MAX17043_RCOMP_TARGET);
+      max17043QuickStart();
+
+      float v = V_cell;
+      float soc = NAN;
+      bool vOk = max17043ReadVoltage(v);
+      bool socOk = max17043ReadSOC(soc);
+      if (vOk && isfinite(v)) {
+        V_cell = v;
+        V_rest = v;
+        gBatteryVoltage = v;
+        gLastGoodMeasMs = gNow;
+      }
+      if (socOk && isfinite(soc)) {
+        gGaugeSocRaw = soc;
+        SOC_MAX = soc;
+      }
+      if (vOk || socOk) {
+        recordGaugeReadResult(true);
+        // Jeżeli byliśmy w LOW_BATT tylko przez błąd gauge, spróbuj wrócić do IDLE
+        float socExit = isfinite(SOC_MAX) ? SOC_MAX : voltageToSocP50B(V_rest);
+        if (isfinite(socExit)) {
+          SOC_slow = socExit;
+          gSocSlow = socExit;
+        }
+        if (state == State::LOW_BATT &&
+            isfinite(SOC_slow) && SOC_slow > SOC_CRIT_EXIT &&
+            isfinite(V_rest) && V_rest > V_REST_LOW_EXIT) {
+          safeStateTransition(State::IDLE);
+        }
+      }
+    }
+    return;
+  }
 
   // Tempo odczytów MAX17043 zależne od stanu
   uint32_t minInterval = 0;
   if (state == State::PREHEAT || state == State::SESSION || heaterOn || isInCoolPhase()) {
     minInterval = 0;
-  } else if (state == State::CHARGE || state == State::IDLE || state == State::LOW_BATT) {
+  } else if (state == State::CHARGE) {
     minInterval = 5000UL;
+  } else if (state == State::IDLE || state == State::LOW_BATT) {
+    minInterval = 1000UL;
   } else {
     minInterval = 1000UL;
   }
@@ -473,6 +556,14 @@ void updateSmartBatteryManager() {
   ChargeHud::latestIna(inaA, inaW);
   float measuredA = isfinite(inaA) ? fabsf(inaA) : NAN;
   float measuredW = isfinite(inaW) ? fabsf(inaW) : NAN;
+  bool chargerNow = isChargerPresent();
+  if (chargerNow && isfinite(inaW) && fabsf(inaW) > INA_POLARITY_DETECT_W) {
+    gInaChargePolarity = (inaW >= 0.0f) ? 1 : -1;
+  }
+  float signedW = NAN;
+  if (isfinite(inaW) && gInaChargePolarity != 0) {
+    signedW = inaW * (float)gInaChargePolarity; // dodatnie = ładowanie
+  }
 
   // Fallback: oszacuj moc/prąd z PWM i napięcia
   if (!isfinite(measuredW)) {
@@ -532,7 +623,7 @@ void updateSmartBatteryManager() {
       if (isfinite(rMeas) && rMeas > 0.0f) {
         constexpr float ALPHA_R = 0.05f; // konserwatywna EMA
         gBattInternalRes += (rMeas - gBattInternalRes) * ALPHA_R;
-        gBattInternalRes = clampFloat(gBattInternalRes, 0.015f, 0.100f);
+        gBattInternalRes = clampFloat(gBattInternalRes, 0.0128f, 0.100f);
       }
     }
     puffSumV = puffSumI = 0.0f;
@@ -558,6 +649,7 @@ void updateSmartBatteryManager() {
 
   // UX filter – stanowy
   static float s_smoothedSoc = NAN;
+  static uint32_t lastSocDrainMs = 0;
   static uint32_t s_idleHighSocStartMs = 0; // okno na potwierdzenie „za wysokiego” napięcia przy braku ładowarki
   static uint32_t s_highVoltSnapStartMs = 0; // snap do napięcia przy oczywiście pełnym ogniwie (niezależnie od detekcji ładowarki)
   if (!isfinite(s_smoothedSoc)) {
@@ -567,14 +659,19 @@ void updateSmartBatteryManager() {
       s_smoothedSoc = isfinite(socInstant) ? socInstant : 100.0f;
     }
   }
+  static bool prevSocRestReady = false;
+  if (socRestReady && !prevSocRestReady && isfinite(SOC_slow)) {
+    s_smoothedSoc = SOC_slow;
+  }
+  prevSocRestReady = socRestReady;
 
-  bool chargerNow = isChargerPresent();
   if (!chargerNow) {
     gGaugeSocRaw = NAN;
   } else {
     float socGauge = NAN;
     if (max17043ReadSOC(socGauge) && isfinite(socGauge)) {
       gGaugeSocRaw = socGauge;
+      SOC_MAX = gGaugeSocRaw; // tylko gdy mamy ważny odczyt z gauge
     } else {
       gGaugeSocRaw = NAN;
     }
@@ -588,6 +685,7 @@ void updateSmartBatteryManager() {
     // freeze – żadnych zmian podczas analizy
     s_idleHighSocStartMs = 0;
     s_highVoltSnapStartMs = 0;
+    lastSocDrainMs = 0;
   } else if (chargerNow) {
     float diff = socInstant - s_smoothedSoc;
     if (fabsf(diff) > 5.0f) {
@@ -597,14 +695,30 @@ void updateSmartBatteryManager() {
     }
     s_idleHighSocStartMs = 0;
     s_highVoltSnapStartMs = 0;
+    lastSocDrainMs = 0;
   } else if (heatingLoad) {
-    // Zamrożenie SOC: minimalny symulowany drenaż
-    s_smoothedSoc -= 0.006f;
+    // Drenaż SOC pod obciążeniem liczony z energii (Wh) zamiast stałego "tiknięcia"
+    if (lastSocDrainMs == 0) {
+      lastSocDrainMs = gNow;
+    }
+    float dt_s = (gNow - lastSocDrainMs) * 0.001f;
+    lastSocDrainMs = gNow;
+    float drainW = measuredW;
+    if (!isfinite(drainW)) {
+      drainW = estimateBatteryPower();
+    }
+    if (!isfinite(drainW) || drainW < 0.0f) drainW = 0.0f;
+    if (dt_s > 0.0f && drainW > 0.1f) {
+      float dWh = drainW * dt_s / 3600.0f;
+      float dSoc = (dWh / BATTERY_USABLE_WH_EST) * 100.0f;
+      s_smoothedSoc -= dSoc;
+    }
     s_idleHighSocStartMs = 0;
     s_highVoltSnapStartMs = 0;
   } else {
+    lastSocDrainMs = 0;
     // IDLE – monotoniczne opadanie + wolne „doganianie” w górę gdy napięcie ewidentnie wysokie
-    bool wantsIdleRise = isfinite(socInstant) && (socInstant - s_smoothedSoc) > 8.0f;
+    bool wantsIdleRise = isfinite(socInstant) && (socInstant - s_smoothedSoc) > 5.0f;
     if (wantsIdleRise) {
       if (s_idleHighSocStartMs == 0) s_idleHighSocStartMs = gNow;
     } else {
@@ -613,9 +727,18 @@ void updateSmartBatteryManager() {
 
     if (isfinite(socInstant) && socInstant < s_smoothedSoc) {
       s_smoothedSoc += (socInstant - s_smoothedSoc) * 0.05f;
-    } else if (s_idleHighSocStartMs != 0 && (gNow - s_idleHighSocStartMs) >= 2000UL) {
+    } else if (s_idleHighSocStartMs != 0 && (gNow - s_idleHighSocStartMs) >= 500UL) {
       // Brak ładowarki, brak obciążenia, a napięcie stabilnie wysokie → podciągaj SOC do napięcia
-      s_smoothedSoc += (socInstant - s_smoothedSoc) * 0.02f;
+      float diff = socInstant - s_smoothedSoc;
+      float alpha = 0.04f;
+      if (diff > 25.0f) {
+        alpha = 0.12f;
+      } else if (diff > 15.0f) {
+        alpha = 0.08f;
+      } else if (diff > 8.0f) {
+        alpha = 0.06f;
+      }
+      s_smoothedSoc += diff * alpha;
     }
 
     // Jeśli napięcie spoczynkowe jest naprawdę wysokie → natychmiast 100%
@@ -666,41 +789,45 @@ void updateSmartBatteryManager() {
   if (lastEnergyUpdateMs == 0) lastEnergyUpdateMs = gNow;
   float dt_s = (gNow - lastEnergyUpdateMs) * 0.001f;
   lastEnergyUpdateMs = gNow;
-  if (isfinite(measuredW) && measuredW > 0.1f && dt_s > 0.0f) {
-    float dWh = measuredW * dt_s / 3600.0f;
-    if (chargerNow) {
-      gEnergyLeft_Wh += dWh;
-      if (gEnergyLeft_Wh > BATTERY_USABLE_WH_EST) gEnergyLeft_Wh = BATTERY_USABLE_WH_EST;
-    } else {
-      gEnergyLeft_Wh -= dWh;
-      if (gEnergyLeft_Wh < 0.0f) gEnergyLeft_Wh = 0.0f;
-    }
+  float energyW = signedW;
+  if (!isfinite(energyW) && isfinite(measuredW)) {
+    energyW = chargerNow ? measuredW : -measuredW;
+  }
+  if (isfinite(energyW) && fabsf(energyW) > 0.1f && dt_s > 0.0f) {
+    float dWh = energyW * dt_s / 3600.0f;
+    gEnergyLeft_Wh = clampFloat(gEnergyLeft_Wh + dWh, 0.0f, BATTERY_USABLE_WH_EST);
   }
 
   s_smoothedSoc = clampFloat(s_smoothedSoc, 0.0f, 100.0f);
   SOC_slow = s_smoothedSoc;
   gSocSlow = s_smoothedSoc;
-  SOC_MAX  = SOC_slow;
+  // SOC_MAX zostaje jako ostatni poprawny odczyt z gauge (jeśli był)
+
+  // Korekta energii z SOC w spoczynku (usuwa dryf z NVS/estymacji)
+  if (!chargerNow && restingNoLoad && !gIsAnalyzing && isfinite(SOC_slow)) {
+    float targetWh = socToEnergyWh(SOC_slow);
+    if (isfinite(targetWh)) {
+      if (!isfinite(gEnergyLeft_Wh)) gEnergyLeft_Wh = targetWh;
+      float diff = targetWh - gEnergyLeft_Wh;
+      float absDiff = fabsf(diff);
+      const float SNAP_WH = 4.0f; // ~25% pakietu
+      float alpha = (absDiff > SNAP_WH) ? 0.20f : 0.05f;
+      gEnergyLeft_Wh += diff * alpha;
+      gEnergyLeft_Wh = clampFloat(gEnergyLeft_Wh, 0.0f, BATTERY_USABLE_WH_EST);
+    }
+  }
 
   // Średni koszt sesji z kontrolera (J -> Wh) + EMA
   float avgSessJ = gLastSessionOutputs.avgSessionEnergy_J;
   if (isfinite(avgSessJ) && avgSessJ > 50.0f) {
     float avgSessWh = avgSessJ / 3600.0f;
+    avgSessWh = clampFloat(avgSessWh, SESSION_ENERGY_MIN_WH, SESSION_ENERGY_MAX_WH);
     gSessEnergyAvg_Wh += (avgSessWh - gSessEnergyAvg_Wh) * SESSION_ENERGY_ALPHA;
-    gSessEnergyAvg_Wh = clampFloat(gSessEnergyAvg_Wh, 0.1f, BATTERY_USABLE_WH_EST);
+    gSessEnergyAvg_Wh = clampFloat(gSessEnergyAvg_Wh, SESSION_ENERGY_MIN_WH, SESSION_ENERGY_MAX_WH);
   } else {
-    gSessEnergyAvg_Wh = clampFloat(gSessEnergyAvg_Wh, 0.1f, BATTERY_USABLE_WH_EST);
+    gSessEnergyAvg_Wh = clampFloat(gSessEnergyAvg_Wh, SESSION_ENERGY_MIN_WH, SESSION_ENERGY_MAX_WH);
   }
 
-  // Sesje pozostałe – energia dostępna po odjęciu rezerwy
-  float usableWh = gEnergyLeft_Wh - ENERGY_RESERVE_WH;
-  if (usableWh < 0.0f) usableWh = 0.0f;
-  if (gSessEnergyAvg_Wh > 0.0f) {
-    gSessionsLeft = usableWh / gSessEnergyAvg_Wh;
-  } else {
-    gSessionsLeft = 0.0f;
-  }
-  if (gSessionsLeft < 0.0f) gSessionsLeft = 0.0f;
-  if (gSessionsLeft > 999.0f) gSessionsLeft = 999.0f; // sanity cap
+  recomputeSessionsLeft();
 
 }

@@ -1,7 +1,7 @@
 #include "SmartSessionController.h"
+#include "app_state.h"
 
 // Sygnały do części .ino
-extern bool gDeepSleepAfterSession;
 
 // Proste ograniczenie float do zakresu
 static inline float clampf(float v, float lo, float hi) {
@@ -22,6 +22,7 @@ void SessionController::begin(uint32_t nowMs) {
     lastSessionEnergy_J = 0.0f;
     soakSessionHardEndMs = 0;
     preheatTimedOut = false;
+    firstPullMs = 0;
 
     preheatPuffIndex  = 0;
     preheatPuffEndMs  = 0;
@@ -123,6 +124,7 @@ void SessionController::enterState(VapeState newState, uint32_t nowMs) {
         lastPowerTarget_W = 0.0f;
         tempHoldTime_s    = 0.0f;
         preheatTimedOut   = false;
+        firstPullMs       = 0;
     } else if (newState == VapeState::PREHEAT_SOAK) {
         // używamy zgromadzonej energii, tylko reset czasu wejścia już ustawiony
     } else if (newState == VapeState::SESSION_IDLE || newState == VapeState::SESSION_PULL) {
@@ -135,13 +137,18 @@ void SessionController::enterState(VapeState newState, uint32_t nowMs) {
             hadPullInSession = false;
             soakSessionHardEndMs = 0; // ustawimy na pierwszym pullu
             lastPowerTarget_W = 0.0f;
+            firstPullMs = 0;
         }
     } else if (newState == VapeState::COOLDOWN) {
         // Zapisz energię sesji i zaktualizuj średnią
-        lastSessionEnergy_J = E_session_J;
-        // EMA np. 1/8 nowej sesji
-        constexpr float alpha = 0.125f;
-        avgSessionEnergy_J = (1.0f - alpha) * avgSessionEnergy_J + alpha * E_session_J;
+        bool sessionValid = (hadPullInSession && firstPullMs != 0 &&
+                             (nowMs - firstPullMs) >= SESSION_VALID_MIN_MS);
+        if (sessionValid) {
+            lastSessionEnergy_J = E_session_J;
+            // EMA np. 1/8 nowej sesji
+            constexpr float alpha = 0.125f;
+            avgSessionEnergy_J = (1.0f - alpha) * avgSessionEnergy_J + alpha * E_session_J;
+        }
 
         // Flaga zdarzenia zakończenia sesji
         if (prevState == VapeState::SESSION_IDLE ||
@@ -171,10 +178,16 @@ SessionOutputs SessionController::update(const SessionInputs &in) {
     if (userActive) {
         lastUserActivityMs = in.nowMs;
     }
-    if (in.pullDetected) {
+    if (in.pressureFault &&
+        (state == VapeState::SESSION_IDLE || state == VapeState::SESSION_PULL)) {
+        // Gdy czujnik ciśnienia padnie, nie kończ sesji przez pulldog.
+        sessionEndMs = in.nowMs + 30000UL;
+    }
+    if (in.pullDetected && !in.pressureFault) {
         if (!hadPullInSession) {
             // Hard timeout liczony od pierwszego pulla
             soakSessionHardEndMs = in.nowMs + SOAK_SESSION_TIMEOUT_MS;
+            firstPullMs = in.nowMs;
         }
         lastPullMs = in.nowMs;
         hadPullInSession = true;
@@ -272,6 +285,10 @@ SessionOutputs SessionController::update(const SessionInputs &in) {
     } break;
 
     case VapeState::PREHEAT_SOAK: {
+        if (in.battPower_W > 0.0f) {
+            E_preheat_J += in.battPower_W * dt_s;
+            E_session_J += in.battPower_W * dt_s;
+        }
         out.heaterEnable        = true;
         out.heaterPowerTarget_W = PREHEAT_SOAK_POWER_W;
         float soakTime = (in.nowMs - stateEnterMs) * 0.001f;
@@ -456,6 +473,13 @@ SessionOutputs SessionController::update(const SessionInputs &in) {
     // Emituj zdarzenie końca sesji natychmiast po przejściu do COOLDOWN
     out.endSessionEvent    = endSessionEventPending;
     endSessionEventPending = false;
+
+    // Pulldog: czas do końca (ms) dla UI/LED, tylko w trakcie sesji
+    if (state == VapeState::SESSION_IDLE || state == VapeState::SESSION_PULL) {
+        out.pulldogRemainingMs = (sessionEndMs > in.nowMs) ? (sessionEndMs - in.nowMs) : 0;
+    } else {
+        out.pulldogRemainingMs = 0;
+    }
 
     out.preheatTimedOut = preheatTimedOut;
     out.state = state;

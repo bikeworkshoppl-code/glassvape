@@ -2,6 +2,8 @@
 
 #include <Arduino.h>
 
+#include "neopixel_hud.h"
+
 namespace ChargeHud {
 
 enum class UsbIndicator : uint8_t {
@@ -29,10 +31,15 @@ struct HudContext {
   float batteryCycles          = NAN;
   float tempC                  = NAN;
   float ttnsiSec               = NAN;
+  bool  inSession              = false;
+  bool  inPreheat              = false;
+  float flowNorm               = NAN;
+  uint32_t pulldogRemainingMs  = 0;
+  NeoPixelMode neoMode         = NeoPixelMode::Off;
 };
 
 // Inicjuje TFT (ST7789 240x135) + opcjonalnie INA260; zwraca true gdy TFT gotowe.
-bool init();
+bool init(bool initialFlip = false);
 
 // Główne wywołanie odświeżające HUD ładowania.
 // - socPct: 0..100 (% z MAX17043 / Twojej logiki)
@@ -44,6 +51,7 @@ void update(const HudContext &ctx);
 
 // Ustawia orientację ekranu (flipped = 180° względem domyślnej)
 void setFlipped(bool flipped);
+bool isFlipped();
 
 // Czy INA260 została wykryta (tylko informacyjnie)
 bool inaPresent();

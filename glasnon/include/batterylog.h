@@ -57,3 +57,4 @@ float estimateBatteryPower();
 void updateSmartBatteryManager();
 void initBatteryPersistence();
 void saveBatteryPersistence();
+void resetBatteryEnergyState(bool useSoc);
