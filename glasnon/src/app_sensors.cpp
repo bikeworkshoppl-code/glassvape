@@ -82,9 +82,12 @@ bool readChamberPressurePa(float &outPa) {
 
 bool initPressureSensor() {
   const uint8_t addresses[] = {0x76, 0x77};
+  static bool pressureMissingLogged = false;
+  gPressureSensorI2cAddr = 0;
 
   for (uint8_t addr : addresses) {
     if (bmp280Sensor.begin(addr)) {
+      gPressureSensorI2cAddr = addr;
       bmp280Sensor.setSampling(
         Adafruit_BMP280::MODE_NORMAL,
         Adafruit_BMP280::SAMPLING_X2,   // temperatura
@@ -93,35 +96,52 @@ bool initPressureSensor() {
         Adafruit_BMP280::STANDBY_MS_1
       );
       bmp280Ready = true;
+      pressureMissingLogged = false;
       VDBG("BMP280 ready @ 0x%02X\n", addr);
       return true;
     }
   }
 
   bmp280Ready = false;
-  VDBG("BMP280 not detected (0x76/0x77)\n");
-  return false;
-}
+  if (!pressureMissingLogged) {
+    errorLogAdd(ErrorCode::PressureSensorMissing, 0.0f, 0.0f);
+      pressureMissingLogged = true;
+    }
+    VDBG("BMP280 not detected (0x76/0x77)\n");
+    return false;
+  }
 
 bool initMotionSensor() {
+  static bool motionMissingLogged = false;
   motionReady = false;
   bool ok = qmi.begin(Wire, QMI8658_L_SLAVE_ADDRESS, PIN_I2C_SDA, PIN_I2C_SCL) ||
             qmi.begin(Wire, QMI8658_H_SLAVE_ADDRESS, PIN_I2C_SDA, PIN_I2C_SCL);
   if (!ok) {
+    if (!motionMissingLogged) {
+      errorLogAdd(ErrorCode::MotionSensorMissing, 0.0f, 0.0f);
+      motionMissingLogged = true;
+    }
     Serial.println("[ERROR] Błąd: Nie znaleziono czujnika QMI8658. Wyłączam wake-on-motion.");
     return false;
   }
+  motionMissingLogged = false;
 
   qmi.configAccelerometer(
     SensorQMI8658::ACC_RANGE_4G,
-    SensorQMI8658::ACC_ODR_125Hz,
-    SensorQMI8658::LPF_MODE_0
+    SensorQMI8658::ACC_ODR_62_5Hz,
+    SensorQMI8658::LPF_MODE_3
   );
+  qmi.configGyroscope(
+    SensorQMI8658::GYR_RANGE_256DPS,
+    SensorQMI8658::GYR_ODR_56_05Hz,
+    SensorQMI8658::LPF_MODE_3
+  );
+  qmi.enableGyroscope();
   qmi.enableAccelerometer();
   lastMotionTime = millis();
   prevAx = prevAy = prevAz = 0.0f;
   motionReady = true;
-  VDBG("QMI8658 runtime OK (ACC 4g @125Hz)\n");
+  VDBG("QMI8658 runtime OK (ACC 4g @62.5Hz LPF3, GYR 256dps @56.05Hz LPF3)\n");
   return true;
 }
 
@@ -144,7 +164,7 @@ void updatePressureSensor() {
     lastPressureFault = gPressureFaultActive;
     if ((gNow - lastBmpRetryMs) >= 1000UL) {
       lastBmpRetryMs = gNow;
-      i2cRecoverBus();
+      i2cRecoverBus(ErrorCode::I2cRecover_BMP280, gPressureSensorI2cAddr);
       if (initPressureSensor()) {
         pressureFailCount = 0;
         gPressureFaultActive = false;

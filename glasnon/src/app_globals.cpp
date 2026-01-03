@@ -23,6 +23,7 @@ float gFlowNorm = 0.0f;
 bool gPressureFaultActive = false;
 volatile bool gPendingDeepSleep = false;
 uint8_t gTempFaultCount = 0;
+bool gTempLogEnabled = false;
 bool gGaugeFaultAllowHeat = false;
 
 float gSessionTempTargetC = SESSION_TEMP_TARGET_C;
@@ -37,6 +38,7 @@ NeoPixelMode gNeoPixelModeHud = NeoPixelMode::Off;
 
 Adafruit_BMP280 bmp280Sensor;
 bool bmp280Ready = false;
+uint8_t gPressureSensorI2cAddr = 0;
 #ifdef ESP32
 SensorQMI8658 qmi;
 IMUdata qmiAcc{};
@@ -92,6 +94,13 @@ bool lowBattBlinkActive = false;
 uint32_t lowBattBlinkStartMs = 0;
 
 uint32_t gSessionCount = 1;
+#ifdef ESP32
+RTC_DATA_ATTR char gLastFinishCode = 0;
+RTC_DATA_ATTR uint8_t gFinishSleepCount = 0;
+#else
+char gLastFinishCode = 0;
+uint8_t gFinishSleepCount = 0;
+#endif
 
 uint32_t heatingStartMs = 0;
 uint32_t heatingOnStartMs = 0;

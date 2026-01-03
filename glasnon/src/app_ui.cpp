@@ -12,6 +12,7 @@
 #include "app_utils.h"
 #include "batterylog.h"
 #include "charge_hud.h"
+#include "error_log.h"
 #include "hw_pins.h"
 #include "neopixel_hud.h"
 #ifdef ESP32
@@ -356,6 +357,17 @@ void updateUserInterface() {
     hud.pullElapsedSec = (int)((gNow - gFirstPullMs) / 1000UL);
     if (hud.pullElapsedSec < 0) hud.pullElapsedSec = 0;
   }
+  hud.idleErrorCode = -1;
+  hud.idleFinishCode = 0;
+  if (state == State::IDLE) {
+    uint8_t lastCode = 0;
+    if (errorLogGetLastCode(lastCode)) {
+      hud.idleErrorCode = (int)lastCode;
+    }
+    if (gLastFinishCode != 0) {
+      hud.idleFinishCode = gLastFinishCode;
+    }
+  }
   if (gUsbSource == UsbSource::PC) {
     hud.usb = ChargeHud::UsbIndicator::Pc;
   } else if (gUsbSource == UsbSource::CHARGER) {
@@ -367,12 +379,23 @@ void updateUserInterface() {
   hud.pull                 = gPullDetected;
   hud.inSession            = (state == State::SESSION);
   hud.inPreheat            = (state == State::PREHEAT);
+  hud.inIdle               = (state == State::IDLE);
   hud.flowNorm             = gFlowNorm;
   hud.pulldogRemainingMs   = gLastSessionOutputs.pulldogRemainingMs;
+  hud.preheatProgress      = (state == State::PREHEAT) ? gLastSessionOutputs.preheatProgress : NAN;
+  hud.sessionTargetTempC   = (state == State::SESSION) ? sessionTargetTempC() : NAN;
   hud.neoMode              = gNeoPixelModeHud;
   hud.sessionsLeft         = (int)lroundf(gSessionsLeft);
   hud.avgSessionDuration_s = gAvgSessionDuration_s;
   hud.sessionsDone         = (int)gSessionCount;
   hud.batteryCycles        = gBatteryCycles;
+  hud.lastSessionDuration_s = gLastSessionDuration_s;
+  hud.lastSessionEnergy_J   = gLastSessionOutputs.lastSessionEnergy_J;
+  hud.accX                  = qmiAcc.x;
+  hud.accY                  = qmiAcc.y;
+  hud.accZ                  = qmiAcc.z;
+  hud.gyroX                 = qmiGyro.x;
+  hud.gyroY                 = qmiGyro.y;
+  hud.gyroZ                 = qmiGyro.z;
   ChargeHud::update(hud);
 }

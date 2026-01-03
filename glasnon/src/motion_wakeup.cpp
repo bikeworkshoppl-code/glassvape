@@ -2,6 +2,7 @@
 
 #include <Wire.h>
 #include <math.h>
+#include "error_log.h"
 #include "i2c_utils.h"
 
 #ifdef ESP32
@@ -50,13 +51,13 @@ static bool qmiReadBlock(uint8_t startReg, uint8_t *buf, size_t len) {
   Wire.beginTransmission(gQmiAddr);
   Wire.write(startReg);
   if (Wire.endTransmission(false) != 0) {
-    i2cRecoverBus();
+    i2cRecoverBus(ErrorCode::I2cRecover_QMI8658, gQmiAddr);
     return false;
   }
 
   uint8_t n = Wire.requestFrom(int(gQmiAddr), int(len));
   if (n != len) {
-    i2cRecoverBus();
+    i2cRecoverBus(ErrorCode::I2cRecover_QMI8658, gQmiAddr);
     return false;
   }
 

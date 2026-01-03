@@ -10,6 +10,7 @@
 #include "app_persistence.h"
 #include "app_power.h"
 #include "app_safety.h"
+#include "app_sensors.h"
 #include "app_session.h"
 #include "app_state.h"
 #include "batterylog.h"
@@ -28,6 +29,8 @@
 // - "BATRESET" -> resetuje licznik energii baterii i średnią energię sesji (NVS)
 // - "ERRLOG"   -> wypisuje log błędów (NVS)
 // - "ERRCLR"   -> czyści log błędów (NVS)
+// - "TEMP"     -> wypisuje temperaturę z termopary (MAX6675)
+// - "TLOG"     -> włącza/wyłącza okresowy log temp (1 Hz)
 // - "f" / "F"  -> ręczny toggle wentylatora ON/OFF (pełne PWM)
 void handleSerialCommands() {
   static String cmd;
@@ -64,6 +67,16 @@ void handleSerialCommands() {
         errorLogDump();
       } else if (up == "ERRCLR") {
         errorLogClear();
+      } else if (up == "TEMP") {
+        float tNow = readTemperatureC(true);
+        if (isfinite(tNow)) {
+          VDBG("TEMP: %.2fC\n", tNow);
+        } else {
+          VDBG("TEMP: NaN\n");
+        }
+      } else if (up == "TLOG") {
+        gTempLogEnabled = !gTempLogEnabled;
+        VDBG("CMD: temp log %s\n", gTempLogEnabled ? "ON" : "OFF");
       } else if (up == "F") {
         gFanManualOverride = !gFanManualOverride;
         if (gFanManualOverride) {
@@ -297,6 +310,8 @@ void checkUpsideOrientation() {
         applyHeaterPWM(0.0f);
       }
       endSessionLearning();
+      gLastFinishCode = 'U';
+      gFinishSleepCount = 0;
       safeStateTransition(State::COOLDOWN);
       VDBG("ORIENT: upside down detected -> cooldown + deep sleep\n");
       requestDeepSleep();
@@ -305,6 +320,30 @@ void checkUpsideOrientation() {
 }
 
 void readInputs() {
-  // Sterowanie przyciskiem wyłączone (brak start/stop z GPIO0)
+  // GPIO0 (BOOT): hold to clear error log in IDLE.
   (void)buttonDebouncer;
+  static uint32_t pressStartMs = 0;
+  static bool clearTriggered = false;
+
+  if (state != State::IDLE) {
+    pressStartMs = 0;
+    clearTriggered = false;
+    return;
+  }
+
+  bool pressed = (digitalRead(PIN_BUTTON_START) == LOW);
+  uint32_t now = millis();
+  if (pressed) {
+    if (pressStartMs == 0) {
+      pressStartMs = now;
+      clearTriggered = false;
+    }
+    if (!clearTriggered && (now - pressStartMs) >= 500UL) {
+      errorLogClear();
+      clearTriggered = true;
+    }
+  } else {
+    pressStartMs = 0;
+    clearTriggered = false;
+  }
 }

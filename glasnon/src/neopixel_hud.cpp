@@ -2,6 +2,7 @@
 
 #include <Adafruit_NeoPixel.h>
 #include <math.h>
+#include "app_constants.h"
 
 constexpr uint8_t NEOPIXEL_PIN      = 33;
 constexpr uint8_t NEOPIXEL_PWR_PIN  = 34;
@@ -21,7 +22,7 @@ static bool powerOn             = false;
 static bool offShown            = true;
 static uint32_t flashUntilMs    = 0;
 static float preheatEma         = NAN;
-static bool prevPullDetected    = false;
+static bool prevUiPull          = false;
 static float lastFlowNorm       = 0.0f;
 static uint32_t sparkNextMs     = 0;
 static uint32_t sparkStartMs    = 0;
@@ -31,11 +32,17 @@ static uint32_t sessionTransEndMs   = 0;
 static uint8_t transFromR = 0;
 static uint8_t transFromG = 0;
 static uint8_t transFromB = 0;
-
 static inline float clampf(float v, float lo, float hi) {
   if (v < lo) return lo;
   if (v > hi) return hi;
   return v;
+}
+
+static inline bool uiPullFromFlow(float flowNorm, bool pullDetected) {
+  if (isfinite(flowNorm)) {
+    return flowNorm >= FLOW_DETECT_THRESHOLD;
+  }
+  return pullDetected;
 }
 // BikeWorkshop - VLAPS ver. b@ta 1.01
 
@@ -145,15 +152,32 @@ void neoPixelUpdate(uint32_t nowMs,
   }
 
   float flow = clampf(flowNorm, 0.0f, 1.0f);
-  if (pullDetected) {
+  bool uiPullDetected = uiPullFromFlow(flowNorm, pullDetected);
+  if (uiPullDetected) {
     lastFlowNorm = flow;
   }
 
-  bool sessionActive = inSession && pullDetected;
-  bool preheatActive = inPreheat && pullDetected;
-
+  bool sessionActive = inSession && uiPullDetected;
+  bool preheatActive = inPreheat && uiPullDetected;
+  static float pullWhiteBlend = 0.0f;
+  static uint32_t pullBlendLastMs = 0;
+  uint32_t dtMs = (pullBlendLastMs == 0) ? 0 : (nowMs - pullBlendLastMs);
+  pullBlendLastMs = nowMs;
+  if (!inSession) {
+    pullWhiteBlend = 0.0f;
+  } else {
+    constexpr uint32_t PULL_FADE_IN_MS = 150;
+    constexpr uint32_t PULL_FADE_OUT_MS = 500;
+    if (sessionActive) {
+      float step = (PULL_FADE_IN_MS > 0) ? ((float)dtMs / (float)PULL_FADE_IN_MS) : 1.0f;
+      pullWhiteBlend = clampf(pullWhiteBlend + step, 0.0f, 1.0f);
+    } else {
+      float step = (PULL_FADE_OUT_MS > 0) ? ((float)dtMs / (float)PULL_FADE_OUT_MS) : 1.0f;
+      pullWhiteBlend = clampf(pullWhiteBlend - step, 0.0f, 1.0f);
+    }
+  }
   // Start pulla w sesji: szybkie przejście do bazy z delikatnym rubinowym błyskiem
-  if (sessionActive && pullDetected && !prevPullDetected) {
+  if (sessionActive && uiPullDetected && !prevUiPull) {
     sessionTransStartMs = nowMs;
     sessionTransEndMs   = nowMs + 120UL;
     sparkNextMs = nowMs; // natychmiastowa iskra po wykryciu
@@ -165,12 +189,12 @@ void neoPixelUpdate(uint32_t nowMs,
       transFromR = 255; transFromG = 0; transFromB = 0;
     }
   }
-  prevPullDetected = pullDetected;
+  prevUiPull = uiPullDetected;
 
   // PREHEAT + pull -> alarm (czerwono-białe strobe)
   if (preheatActive) {
     ensurePowerOn();
-    bool white = ((nowMs / 50UL) % 2UL) == 0UL; // ~10 Hz strobe
+    bool white = ((nowMs / 200UL) % 2UL) == 0UL; // 200 ms na kolor
     if (white) {
       showColor(255, 255, 255, MAX_BR);
     } else {
@@ -224,11 +248,18 @@ void neoPixelUpdate(uint32_t nowMs,
       sparkAlpha = wave * intensity;
     }
 
-    uint8_t outR = baseR;
-    uint8_t outG = baseG;
-    uint8_t outB = baseB;
+    uint8_t baseWR = baseR;
+    uint8_t baseWG = baseG;
+    uint8_t baseWB = baseB;
+    if (pullWhiteBlend > 0.0f) {
+      blendColor(baseWR, baseWG, baseWB, 255, 255, 255, pullWhiteBlend, baseWR, baseWG, baseWB);
+    }
+
+    uint8_t outR = baseWR;
+    uint8_t outG = baseWG;
+    uint8_t outB = baseWB;
     if (sparkAlpha > 0.001f) {
-      blendColor(baseR, baseG, baseB, RUBY_R, RUBY_G, RUBY_B, sparkAlpha, outR, outG, outB);
+      blendColor(baseWR, baseWG, baseWB, RUBY_R, RUBY_G, RUBY_B, sparkAlpha, outR, outG, outB);
     }
     showColor(outR, outG, outB, MAX_BR);
     return;
@@ -277,13 +308,25 @@ void neoPixelUpdate(uint32_t nowMs,
     case NeoPixelMode::SoakToFirstPullRuby: {
       ensurePowerOn();
       // Głęboki rubin (224,0,35) – pełna jasność w sesji
-      showColor(RUBY_R, RUBY_G, RUBY_B, 255);
+      uint8_t outR = RUBY_R;
+      uint8_t outG = RUBY_G;
+      uint8_t outB = RUBY_B;
+      if (pullWhiteBlend > 0.0f) {
+        blendColor(outR, outG, outB, 255, 255, 255, pullWhiteBlend, outR, outG, outB);
+      }
+      showColor(outR, outG, outB, 255);
       return;
     }
     case NeoPixelMode::SessionGreen: {
       ensurePowerOn();
       // Sesja na pełnej jasności
-      showColor(0, 255, 0, 255);
+      uint8_t outR = 0;
+      uint8_t outG = 255;
+      uint8_t outB = 0;
+      if (pullWhiteBlend > 0.0f) {
+        blendColor(outR, outG, outB, 255, 255, 255, pullWhiteBlend, outR, outG, outB);
+      }
+      showColor(outR, outG, outB, 255);
       return;
     }
   }

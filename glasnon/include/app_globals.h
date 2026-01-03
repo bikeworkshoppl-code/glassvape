@@ -21,6 +21,7 @@ extern float gFlowNorm;
 extern bool gPressureFaultActive;
 extern volatile bool gPendingDeepSleep;
 extern uint8_t gTempFaultCount;
+extern bool gTempLogEnabled;
 extern bool gGaugeFaultAllowHeat;
 
 extern float gSessionTempTargetC;
@@ -35,6 +36,7 @@ extern NeoPixelMode gNeoPixelModeHud;
 
 extern Adafruit_BMP280 bmp280Sensor;
 extern bool bmp280Ready;
+extern uint8_t gPressureSensorI2cAddr;
 #ifdef ESP32
 extern SensorQMI8658 qmi;
 extern IMUdata qmiAcc;
@@ -89,6 +91,8 @@ extern bool lowBattBlinkActive;
 extern uint32_t lowBattBlinkStartMs;
 
 extern uint32_t gSessionCount;
+extern char gLastFinishCode;
+extern uint8_t gFinishSleepCount;
 
 extern uint32_t heatingStartMs;
 extern uint32_t heatingOnStartMs;

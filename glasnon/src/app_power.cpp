@@ -91,6 +91,17 @@ void wakeUpFromDeepSleep() {
 
 void goToDeepSleep() {
   gPendingDeepSleep = false; // resetuj żądanie po obsłużeniu
+  if (gLastFinishCode != 0) {
+    if (gFinishSleepCount < 255) {
+      gFinishSleepCount++;
+    }
+    if (gFinishSleepCount >= 2) {
+      gLastFinishCode = 0;
+      gFinishSleepCount = 0;
+    }
+  } else {
+    gFinishSleepCount = 0;
+  }
   // Logujemy bieżący stan i powód
   Serial.printf("\n[INFO] Brak ruchu. Deep Sleep... state=%s flow=%.2f pull=%d motionIdleMs=%lu\n",
                 stateToString(state),

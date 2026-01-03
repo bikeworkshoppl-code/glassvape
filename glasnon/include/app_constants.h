@@ -70,6 +70,7 @@ constexpr float SESSION_TEMP_AFTER_PULL_C = SESSION_TEMP_TARGET_C; // bazowy cel
 
 // Session timing
 constexpr uint32_t SOAK_DURATION_MS = 20000UL; // trwanie soak; trzymaj w parze z PREHEAT_SOAK_TIME_S
+constexpr uint32_t PULLDOG_DURATION_MS = 42000UL; // pulldog: czas od startu/ostatniego pulla do końca sesji
 
 // Safety limits
 constexpr float TEMP_HARD_CUTOFF_C = 400.0f;

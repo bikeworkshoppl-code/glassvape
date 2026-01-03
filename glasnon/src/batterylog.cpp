@@ -128,13 +128,13 @@ bool max17043ReadVoltage(float &outVoltage) {
   Wire.beginTransmission(MAX17043_I2C_ADDR);
   Wire.write(0x02); // VCELL
   if (Wire.endTransmission(false) != 0) {
-    i2cRecoverBus();
+    i2cRecoverBus(ErrorCode::I2cRecover_MAX17043, MAX17043_I2C_ADDR);
     return false;
   }
 
   uint8_t bytesReceived = Wire.requestFrom((int)MAX17043_I2C_ADDR, 2);
   if (bytesReceived < 2) {
-    i2cRecoverBus();
+    i2cRecoverBus(ErrorCode::I2cRecover_MAX17043, MAX17043_I2C_ADDR);
     return false;
   }
 
@@ -151,13 +151,13 @@ bool max17043ReadSOC(float &outSoc) {
   Wire.beginTransmission(MAX17043_I2C_ADDR);
   Wire.write(0x04); // SOC
   if (Wire.endTransmission(false) != 0) {
-    i2cRecoverBus();
+    i2cRecoverBus(ErrorCode::I2cRecover_MAX17043, MAX17043_I2C_ADDR);
     return false;
   }
 
   uint8_t bytesReceived = Wire.requestFrom((int)MAX17043_I2C_ADDR, 2);
   if (bytesReceived < 2) {
-    i2cRecoverBus();
+    i2cRecoverBus(ErrorCode::I2cRecover_MAX17043, MAX17043_I2C_ADDR);
     return false;
   }
 
@@ -181,12 +181,12 @@ bool max17043SetRcomp(uint8_t rcomp) {
   Wire.beginTransmission(MAX17043_I2C_ADDR);
   Wire.write(0x0C); // CONFIG
   if (Wire.endTransmission(false) != 0) {
-    i2cRecoverBus();
+    i2cRecoverBus(ErrorCode::I2cRecover_MAX17043, MAX17043_I2C_ADDR);
     return false;
   }
   uint8_t bytes = Wire.requestFrom((int)MAX17043_I2C_ADDR, 2);
   if (bytes < 2) {
-    i2cRecoverBus();
+    i2cRecoverBus(ErrorCode::I2cRecover_MAX17043, MAX17043_I2C_ADDR);
     return false;
   }
   uint8_t msb = Wire.read();
@@ -202,12 +202,12 @@ bool max17043SetSleep(bool enable) {
   Wire.beginTransmission(MAX17043_I2C_ADDR);
   Wire.write(0x0C); // CONFIG
   if (Wire.endTransmission(false) != 0) {
-    i2cRecoverBus();
+    i2cRecoverBus(ErrorCode::I2cRecover_MAX17043, MAX17043_I2C_ADDR);
     return false;
   }
   uint8_t bytes = Wire.requestFrom((int)MAX17043_I2C_ADDR, 2);
   if (bytes < 2) {
-    i2cRecoverBus();
+    i2cRecoverBus(ErrorCode::I2cRecover_MAX17043, MAX17043_I2C_ADDR);
     return false;
   }
   uint8_t msb = Wire.read();
@@ -473,7 +473,7 @@ void updateSmartBatteryManager() {
     // Okresowa próba reanimacji MAX17043 po błędzie magistrali/I2C
     if (lastGaugeRecoverMs == 0 || (gNow - lastGaugeRecoverMs) >= 2000UL) {
       lastGaugeRecoverMs = gNow;
-      i2cRecoverBus();
+      i2cRecoverBus(ErrorCode::I2cRecover_MAX17043, MAX17043_I2C_ADDR);
       max17043PowerOnReset();
       max17043SetRcomp(MAX17043_RCOMP_TARGET);
       max17043QuickStart();

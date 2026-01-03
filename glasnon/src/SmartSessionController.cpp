@@ -1,5 +1,6 @@
 #include "SmartSessionController.h"
 #include "app_state.h"
+#include "app_globals.h"
 
 // Sygnały do części .ino
 
@@ -10,6 +11,13 @@ static inline float clampf(float v, float lo, float hi) {
     return v;
 }
 // BikeWorkshop - VLAPS ver. b@ta 1.01
+
+static inline void setFinishCode(char code) {
+    if (code == 0) return;
+    if (gLastFinishCode == 'U') return;
+    gLastFinishCode = code;
+    gFinishSleepCount = 0;
+}
 
 void SessionController::begin(uint32_t nowMs) {
     state             = VapeState::IDLE_READY;
@@ -133,7 +141,7 @@ void SessionController::enterState(VapeState newState, uint32_t nowMs) {
         if (!wasSession) {
             // Wejście w sesję – resetuj zegar aktywności, żeby nie kończyć natychmiast
             lastUserActivityMs = nowMs;
-            sessionEndMs = nowMs + 30000UL; // pulldog 30 s od startu/ostatniego pulla
+	            sessionEndMs = nowMs + PULLDOG_DURATION_MS; // pulldog 42 s od startu/ostatniego pulla
             lastPullMs   = nowMs;
             hadPullInSession = false;
             soakSessionHardEndMs = 0; // ustawimy na pierwszym pullu
@@ -182,7 +190,7 @@ SessionOutputs SessionController::update(const SessionInputs &in) {
     if (in.pressureFault &&
         (state == VapeState::SESSION_IDLE || state == VapeState::SESSION_PULL)) {
         // Gdy czujnik ciśnienia padnie, nie kończ sesji przez pulldog.
-        sessionEndMs = in.nowMs + 30000UL;
+	        sessionEndMs = in.nowMs + PULLDOG_DURATION_MS;
     }
     if (in.pullDetected && !in.pressureFault) {
         if (!hadPullInSession) {
@@ -192,8 +200,8 @@ SessionOutputs SessionController::update(const SessionInputs &in) {
         }
         lastPullMs = in.nowMs;
         hadPullInSession = true;
-        // Pulldog: każde wykrycie pulla resetuje 30 s do końca sesji
-        sessionEndMs = in.nowMs + 30000UL;
+	        // Pulldog: każde wykrycie pulla resetuje czas do końca sesji
+	        sessionEndMs = in.nowMs + PULLDOG_DURATION_MS;
     }
 
     // Estymacja ile sesji zostało – podawana z zewnątrz (na bazie C_avg/SOC)
@@ -213,6 +221,9 @@ SessionOutputs SessionController::update(const SessionInputs &in) {
 
     // Wspólne warunki krytyczne → FAULT
     if (in.sensorFault || in.lowBattCut || in.overTempBlock) {
+        if (isHeatingState(state)) {
+            setFinishCode('?');
+        }
         enterState(VapeState::FAULT, in.nowMs);
     }
 
@@ -348,6 +359,13 @@ SessionOutputs SessionController::update(const SessionInputs &in) {
             if (soakTimeout || sessionTimedOut) {
                 gDeepSleepAfterSession = true; // po twardym lub pulldogu -> cooldown + deep sleep
             }
+            if (soakTimeout) {
+                setFinishCode('T');
+            } else if (sessionTimedOut) {
+                setFinishCode('P');
+            } else {
+                setFinishCode('?');
+            }
             float sessionOnly = E_session_J - E_preheat_J;
             const char* reason = soakTimeout ? "SOAK_TIMEOUT" :
                                    (sessionTimedOut ? "PULLDOG_TIMEOUT" :
@@ -398,6 +416,13 @@ SessionOutputs SessionController::update(const SessionInputs &in) {
         } else if (sessionTimedOut || soakTimeout || in.lowBattCut || in.sensorFault) {
             if (soakTimeout || sessionTimedOut) {
                 gDeepSleepAfterSession = true; // po twardym lub pulldogu -> cooldown + deep sleep
+            }
+            if (soakTimeout) {
+                setFinishCode('T');
+            } else if (sessionTimedOut) {
+                setFinishCode('P');
+            } else {
+                setFinishCode('?');
             }
             float sessionOnly = E_session_J - E_preheat_J;
             const char* reason = soakTimeout ? "SOAK_TIMEOUT" :

@@ -8,7 +8,7 @@
   - Licznik „ile sesji zostało” oparty o energię (Wh) i średni koszt sesji (EMA), zapis do NVS/Preferences.
   - Deep sleep po 10 s braku ruchu (WoM na QMI8658), wygaszanie pinów RTC/CPU przed snem.
   - SOC po odpoczynku ogniwa (14 s) z paskiem postępu, heartbeat debug.
-  - Zakończenie sesji: pulldog 30 s od startu/ostatniego pulla + twardy limit ~6 min 30 s od pierwszego pulla; po limitach cooldown + autosleep, low batt/awarie → cooldown.
+  - Zakończenie sesji: pulldog 42 s od startu/ostatniego pulla + twardy limit ~6 min 30 s od pierwszego pulla; po limitach cooldown + autosleep, low batt/awarie → cooldown.
   - Tryb CHARGE ma absolutny priorytet, rzadkie odczyty MAX17043 w IDLE/CHARGE dla oszczędności.
   - Debouncing przycisku FIRE; w planie gesty/podciśnienie; auto-start po pullu.
   - HUD ładowania na ST7789 (240x135) z opcjonalnym INA260 (prąd/moc) i NeoPixel HUD sesji.
@@ -205,6 +205,8 @@ void safeStateTransition(State newState) {
     gSessionPullCount = 0;
     gSoakDoneForPixel = false;
     gSoakStartMs = 0;
+    gLastFinishCode = 0;
+    gFinishSleepCount = 0;
   }
   if (newState == State::SESSION) {
     gSessionPullCount = 0;
@@ -312,6 +314,9 @@ void setup() {
 #ifdef ESP32
   esp_sleep_wakeup_cause_t wakeup_reason = esp_sleep_get_wakeup_cause();
   VDBG("Wake cause: %d\n", (int)wakeup_reason);
+  if (gLastFinishCode == 0) {
+    gFinishSleepCount = 0;
+  }
   wakeUpFromDeepSleep();
 #endif
 
@@ -453,6 +458,7 @@ void setup() {
     V_rest   = 3.0f;
     SOC_MAX  = 0.0f;
     batteryDataReady = false;
+    errorLogAdd(ErrorCode::GaugeMissing, V_cell, SOC_MAX);
     VDBG("MAX17043 not detected -> fault mode, heating disabled\n");
   }
 
@@ -536,6 +542,16 @@ void loop() {
     VDBG("LIVE: ACC[%.3f,%.3f,%.3f] UPSIDE=%d\n",
         qmiAcc.x, qmiAcc.y, qmiAcc.z,
         (qmiAcc.y <= UPSIDE_ENTER_THRESH) ? 1 : 0);
+  }
+  static uint32_t lastTempLogMs = 0;
+  if (gTempLogEnabled && (gNow - lastTempLogMs >= 1000UL)) {
+    lastTempLogMs = gNow;
+    float tNow = readTemperatureC();
+    if (isfinite(tNow)) {
+      VDBG("TEMP: %.2fC\n", tNow);
+    } else {
+      VDBG("TEMP: NaN\n");
+    }
   }
 #endif
 #ifdef ESP32

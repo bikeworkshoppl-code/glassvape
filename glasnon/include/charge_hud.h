@@ -28,14 +28,27 @@ struct HudContext {
   float avgSessionDuration_s   = NAN;
   int   sessionsDone           = -1;
   int   pullElapsedSec         = -1;
+  int   idleErrorCode          = -1;
+  char  idleFinishCode         = 0;
   float batteryCycles          = NAN;
   float tempC                  = NAN;
   float ttnsiSec               = NAN;
   bool  inSession              = false;
   bool  inPreheat              = false;
+  bool  inIdle                 = false;
   float flowNorm               = NAN;
   uint32_t pulldogRemainingMs  = 0;
+  float preheatProgress        = NAN; // 0..1 (PREHEAT+SOAK)
+  float sessionTargetTempC     = NAN; // lokalny cel temp w sesji
   NeoPixelMode neoMode         = NeoPixelMode::Off;
+  float lastSessionDuration_s  = NAN;
+  float lastSessionEnergy_J    = NAN;
+  float accX                   = NAN;
+  float accY                   = NAN;
+  float accZ                   = NAN;
+  float gyroX                  = NAN;
+  float gyroY                  = NAN;
+  float gyroZ                  = NAN;
 };
 
 // Inicjuje TFT (ST7789 240x135) + opcjonalnie INA260; zwraca true gdy TFT gotowe.

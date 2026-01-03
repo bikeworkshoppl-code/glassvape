@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <math.h>
 #include <Wire.h>
+#include "error_log.h"
 
 #ifdef ESP32
 #include <driver/rtc_io.h>
@@ -142,7 +143,7 @@ void updateTimebase();
 void blockingWaitMs(uint32_t ms);
 void requestDeepSleep();
 bool canSafelySleep();
-void i2cRecoverBus();
+void i2cRecoverBus(ErrorCode code, uint8_t address);
 
 bool initPressureSensor();
 bool readChamberPressurePa(float &outPa);

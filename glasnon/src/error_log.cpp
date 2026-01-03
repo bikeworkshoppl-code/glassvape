@@ -100,6 +100,17 @@ const char* errorCodeToString(ErrorCode code) {
     case ErrorCode::InaOvercurrent: return "INA_OVERCURRENT";
     case ErrorCode::LowVCut:        return "VLOAD_CUT";
     case ErrorCode::BatterySanity:  return "BAT_SANITY";
+    case ErrorCode::GaugeMissing:   return "GAUGE_MISSING";
+    case ErrorCode::PressureSensorMissing: return "PRESSURE_MISSING";
+    case ErrorCode::MotionSensorMissing: return "MOTION_MISSING";
+    case ErrorCode::HeaterInvalidState: return "HEATER_INVALID_STATE";
+    case ErrorCode::HeaterDisableFail: return "HEATER_DISABLE_FAIL";
+    case ErrorCode::LoopOverrun:    return "LOOP_OVERRUN";
+    case ErrorCode::Ina260Missing: return "INA260_MISSING";
+    case ErrorCode::I2cRecover_MAX17043: return "I2C_RECOVER_MAX17043";
+    case ErrorCode::I2cRecover_BMP280: return "I2C_RECOVER_BMP280";
+    case ErrorCode::I2cRecover_INA260: return "I2C_RECOVER_INA260";
+    case ErrorCode::I2cRecover_QMI8658: return "I2C_RECOVER_QMI8658";
     default:                        return "UNKNOWN";
   }
 }
@@ -151,4 +162,12 @@ void errorLogClear() {
   resetErrData();
   saveErrData();
   Serial.println("ERRLOG: cleared");
+}
+
+bool errorLogGetLastCode(uint8_t &code) {
+  loadErrData();
+  if (gErrData.count == 0) return false;
+  uint8_t lastIdx = (uint8_t)((gErrData.head + ERRLOG_SIZE - 1) % ERRLOG_SIZE);
+  code = gErrData.entries[lastIdx].code;
+  return (code != 0);
 }

@@ -205,6 +205,8 @@ void sagAndVoltageProtection() {
         endSessionLearning();
         preheatStartMs = 0;  // reset timera PREHEAT przy awaryjnym zejściu
       }
+      gLastFinishCode = '?';
+      gFinishSleepCount = 0;
       safeStateTransition(State::LOW_BATT);
     }
   } else {
@@ -270,6 +272,9 @@ void sanityCheckBattery() {
 
 void safetyCheck() {
   if (!gDoStep) return;
+  static bool invalidStateLogged = false;
+  static bool heaterDisableFailLogged = false;
+  static bool loopOverrunLogged = false;
 
   // 1) sanity check baterii jest wykonywany w sanityCheckBattery()
 
@@ -284,13 +289,22 @@ void safetyCheck() {
   }
 
   // 2) grzałka NIE może być włączona poza PREHEAT/SESSION
-  if (heaterOn && !isStateAllowedToHeat()) {
+  bool heaterInvalid = (heaterOn && !isStateAllowedToHeat());
+  if (heaterInvalid) {
     applyHeaterPWM(0.0f);
     if (state == State::PREHEAT || state == State::SESSION) {
       endSessionLearning();
       safeStateTransition(State::COOLDOWN);
     }
+    if (!invalidStateLogged) {
+      errorLogAdd(ErrorCode::HeaterInvalidState,
+                  (float)static_cast<uint8_t>(state),
+                  heaterPWM);
+      invalidStateLogged = true;
+    }
     VDBG("SAFETY: heater ON in invalid state %s -> blocked\n", stateToString(state));
+  } else {
+    invalidStateLogged = false;
   }
 
   // 2b) brak świeżych danych z czujników temp/ciśnienia przy grzaniu
@@ -339,9 +353,18 @@ void safetyCheck() {
 
     if (tempStale || pressStale) {
       applyHeaterPWM(0.0f);
-      if (heaterPWM > 0.01f || heaterOn) {
+      bool disableFailed = (heaterPWM > 0.01f || heaterOn);
+      if (disableFailed) {
         safetyCriticalError = true;
+        if (!heaterDisableFailLogged) {
+          errorLogAdd(ErrorCode::HeaterDisableFail,
+                      heaterPWM,
+                      (float)static_cast<uint8_t>(state));
+          heaterDisableFailLogged = true;
+        }
         VDBG("CRITICAL: Failed to disable heater in safety check!\n");
+      } else {
+        heaterDisableFailLogged = false;
       }
       VDBG("SAFETY: sensor stale (temp:%d press:%d) -> heater OFF\n", tempStale ? 1 : 0, pressStale ? 1 : 0);
     }
@@ -368,9 +391,19 @@ void safetyCheck() {
   if (lastLoopTs != 0 && heaterOn) {
     uint32_t dt = gNow - lastLoopTs;
     if (dt > 20 * LOOP_DT_MS) {
+      if (!loopOverrunLogged) {
+        errorLogAdd(ErrorCode::LoopOverrun,
+                    (float)dt,
+                    (float)(20 * LOOP_DT_MS));
+        loopOverrunLogged = true;
+      }
       // tylko ostrzeżenie - bez ingerencji w grzanie, żeby nie zabijać sesji przy logach
       VDBG("SAFETY: loop overrun %lu ms with heater ON (warning only)\n", (unsigned long)dt);
+    } else {
+      loopOverrunLogged = false;
     }
+  } else {
+    loopOverrunLogged = false;
   }
   lastLoopTs = gNow;
 
